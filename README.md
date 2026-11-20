@@ -52,9 +52,11 @@ When Start is pressed (or with `--headless`), the launcher:
    `.igwl-launcher/download.part` (a split file chunk by chunk, checking
    each chunk's size and hash as it arrives), verifies size and hash of the
    whole file and only then renames it into place, so an interrupted or
-   corrupted download never replaces a working file. Downloaded and already
-   present files get the modification time and executable bit the manifest
-   lists;
+   corrupted download never replaces a working file. Content that is
+   already on disk, in an identical file or one an earlier release had at
+   another path, is copied from there instead of downloaded, checked the
+   same way. Downloaded and already present files get the modification
+   time and executable bit the manifest lists;
 4. deletes files that an earlier manifest installed but the current one no
    longer lists. Files the launcher never installed (savegames, configs,
    mods) are never touched;
@@ -185,7 +187,9 @@ as `:` or `\`, names differing only in case) are rejected by the launcher.
   manifest; the running binary and its config file are skipped if they
   are.
 * A changed file is downloaded completely (all of its chunks, if split);
-  there is no delta transfer.
+  there is no delta transfer. Only content identical to a whole local file
+  is copied instead; chunks shared by otherwise different files are
+  downloaded for each of them.
 * Launchers older than manifest format 2 refuse it with "unsupported
   manifest format", and have to be replaced by a current one.
 
@@ -198,7 +202,8 @@ as `:` or `\`, names differing only in case) are rejected by the launcher.
 publishes a small signed test game with a small chunk size, so that it has
 single-chunk and split files, serves it on `127.0.0.1` and runs the launcher
 headless against it: download and reassembly, modification times and the
-executable bit, rerun, repair, a file growing beyond the chunk size, removal
+executable bit, rerun, repair, copying identical and moved files instead of
+downloading them again, a file growing beyond the chunk size, removal
 of dropped files, launch, the server URL from the config file, and refusal
 of tampered manifests and chunks. CI runs it on the linux-64 release binary.
 

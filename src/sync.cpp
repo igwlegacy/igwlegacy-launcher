@@ -38,6 +38,10 @@ struct KnownFile {
 
 typedef std::map<std::string, KnownFile> State;
 
+// Local files a pending file can be copied from instead of downloading it:
+// paths relative to the sync root, by SHA-256 of their content.
+typedef std::map<std::string, std::vector<std::string>> Sources;
+
 void check_cancel(const std::atomic<bool>& cancel) {
     if (cancel.load()) {
         throw Cancelled();
@@ -374,16 +378,27 @@ private:
             }
             observer_.log(std::to_string(pending_.size()) +
                           (pending_.size() == 1 ? " file needs" : " files need") +
-                          " to be downloaded (" +
+                          " updating (" +
                           format_size(bytes) + ")");
         }
     }
 
-    // Step 3: download whatever step 2 found missing or different.
+    // Step 3: install whatever step 2 found missing or different, copied
+    // from an identical local file where there is one, downloaded otherwise.
     void download_files() {
         std::uint64_t total = 0;
         for (const ManifestFile* file : pending_) {
             total += file->size;
+        }
+
+        // Candidates to copy from, by content: every file the state vouches
+        // for, i.e. those step 2 found intact and those earlier syncs
+        // installed that the manifest no longer lists (a file moved in a new
+        // release), which step 4 only deletes after this. Files installed
+        // below are added as they come.
+        Sources sources;
+        for (State::const_iterator it = state_.begin(); it != state_.end(); ++it) {
+            sources[it->second.sha256].push_back(it->first);
         }
 
         std::uint64_t completed = 0;
@@ -393,15 +408,20 @@ private:
         for (std::size_t i = 0; i < pending_.size(); ++i) {
             const ManifestFile& file = *pending_[i];
             const fs::path local = options_.root / fs::path(file.path);
-            observer_.status("Downloading " + file.path + " (" + std::to_string(i + 1) + "/" +
-                             std::to_string(pending_.size()) + ")");
-
-            download(file, [&](std::uint64_t received) {
+            const std::string counter =
+                " (" + std::to_string(i + 1) + "/" + std::to_string(pending_.size()) + ")";
+            const auto on_progress = [&](std::uint64_t received) {
                 if (throttle.due()) {
                     observer_.progress(file.size ? double(received) / file.size : 1.0,
                                        total ? double(completed + received) / total : 1.0);
                 }
-            });
+            };
+
+            const std::string copied_from = copy_from_local(file, sources, counter, on_progress);
+            if (copied_from.empty()) {
+                observer_.status("Downloading " + file.path + counter);
+                download(file, on_progress);
+            }
 
             // Only now, with size and hash verified, does the file replace
             // the old one.
@@ -414,8 +434,10 @@ private:
             }
             ensure_metadata(file, local);
             remember(file, local);
+            sources[file.sha256].push_back(file.path);
             completed += file.size;
-            observer_.log("Updated " + file.path);
+            observer_.log("Updated " + file.path +
+                          (copied_from.empty() ? std::string() : " (copied from " + copied_from + ")"));
 
             // Saving the state now and then means an interrupted sync does
             // not have to re-hash what it already downloaded.
@@ -425,6 +447,112 @@ private:
             }
         }
         observer_.progress(1.0, 1.0);
+    }
+
+    // Fills download_file_ with a copy of a local file that already has the
+    // content `file` needs, if there is one, so the same content is never
+    // downloaded twice. Returns the path copied from, or an empty string if
+    // `file` has to be downloaded after all.
+    template <typename Callback>
+    std::string copy_from_local(const ManifestFile& file, const Sources& sources,
+                                const std::string& counter, Callback on_progress) {
+        // An empty file needs no download anyway.
+        Sources::const_iterator found = sources.find(file.sha256);
+        if (file.size == 0 || found == sources.end()) {
+            return std::string();
+        }
+        for (const std::string& path : found->second) {
+            if (!usable_source(path, file)) {
+                continue;
+            }
+            observer_.status("Copying " + file.path + " from " + path + counter);
+            if (copy_verified(options_.root / fs::path(path), file, on_progress)) {
+                return path;
+            }
+            // Changed without its size or modification time showing it.
+            // Forgetting it makes the next sync hash it again and, if it is
+            // still listed, repair it.
+            observer_.log("Not copying " + file.path + " from " + path +
+                          ": its content changed, downloading instead");
+            state_.erase(path);
+        }
+        return std::string();
+    }
+
+    // Whether the state file vouches for `path` having the content `file`
+    // needs, and the file still looks unchanged since. A cheap pre-check:
+    // copy_verified() hashes what it copies regardless.
+    bool usable_source(const std::string& path, const ManifestFile& file) const {
+        State::const_iterator known = state_.find(path);
+        if (known == state_.end() || known->second.sha256 != file.sha256 ||
+            known->second.size != file.size) {
+            return false;
+        }
+        // Stale entries come from the state file, which is local and
+        // trusted, but like in remove_stale_files() a path that would not
+        // pass as a manifest path is never acted upon.
+        std::string reason;
+        if (!is_valid_manifest_path(path, reason)) {
+            return false;
+        }
+        const fs::path local = options_.root / fs::path(path);
+        std::error_code error;
+        if (!fs::is_regular_file(local, error) || is_protected(local, options_.protected_files)) {
+            return false;
+        }
+        const std::uint64_t size = fs::file_size(local, error);
+        if (error || size != file.size) {
+            return false;
+        }
+        const fs::file_time_type mtime = fs::last_write_time(local, error);
+        return !error && static_cast<std::int64_t>(mtime.time_since_epoch().count()) == known->second.mtime;
+    }
+
+    // Copies `source` into download_file_, checking size and hash against
+    // `file` along the way. False if `source` cannot be read or does not
+    // have the expected content; failing to write is an error, as it would
+    // be for a download.
+    template <typename Callback>
+    bool copy_verified(const fs::path& source, const ManifestFile& file, Callback on_progress) {
+        fs::ifstream input(source, std::ios::binary);
+        if (!input) {
+            return false;
+        }
+        fs::ofstream output(download_file_, std::ios::binary | std::ios::trunc);
+        if (!output) {
+            throw std::runtime_error("could not create " + download_file_.u8string());
+        }
+
+        Sha256 hash;
+        std::uint64_t copied = 0;
+        std::vector<char> buffer(kHashChunk);
+        while (input) {
+            check_cancel(cancel_);
+            input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+            const std::streamsize got = input.gcount();
+            if (got <= 0) {
+                continue;
+            }
+            // Grown since it was checked: cannot be the right content.
+            if (copied + static_cast<std::uint64_t>(got) > file.size) {
+                return false;
+            }
+            output.write(buffer.data(), got);
+            if (!output) {
+                throw std::runtime_error("could not write " + download_file_.u8string() + " (disk full?)");
+            }
+            hash.update(buffer.data(), static_cast<std::size_t>(got));
+            copied += static_cast<std::uint64_t>(got);
+            on_progress(copied);
+        }
+        if (input.bad()) {
+            return false;
+        }
+        output.close();
+        if (output.fail()) {
+            throw std::runtime_error("could not write " + download_file_.u8string() + " (disk full?)");
+        }
+        return copied == file.size && hash.hex_digest() == file.sha256;
     }
 
     // Downloads one file into download_file_ chunk by chunk, appending each

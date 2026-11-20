@@ -10,8 +10,11 @@
 //    truncated or corrupt file behind. The server stores content only, as
 //    chunks named after their hash; files split into several chunks are
 //    reassembled in that temporary file, each chunk verified on its own as
-//    it arrives. Installed and already present files get the modification
-//    time and executable bit the manifest lists.
+//    it arrives. Content already present locally (an identical file, or one
+//    an earlier manifest listed elsewhere) is copied from there instead,
+//    hashed as it is copied, so the same content is downloaded once at
+//    most. Installed and already present files get the modification time
+//    and executable bit the manifest lists.
 // 4. Delete files that an earlier manifest installed but the current one no
 //    longer lists. Files the launcher never installed (saves, settings, ...)
 //    are never touched.

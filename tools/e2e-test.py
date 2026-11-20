@@ -8,8 +8,10 @@ that some files are published as a single chunk and others split into
 several, serves it on 127.0.0.1 and runs the launcher headless against it:
 initial download and reassembly with modification times and executable bit,
 an up-to-date rerun, repair of a locally modified file and of a changed
-modification time, a file growing beyond the chunk size between releases,
-removal of a file the manifest dropped, the launch step, the server URL
+modification time, identical content downloaded once and copied locally
+(also from a file moved in a new release, with a fallback to downloading
+if that copy turns out corrupt), a file growing beyond the chunk size
+between releases, removal of a file the manifest dropped, the launch step, the server URL
 saved in igwlegacy-launcher-config.json next to the binary, and refusal of a
 tampered manifest, a wrong key, and a chunk on the server that does not
 match its hash.
@@ -35,6 +37,13 @@ CHUNK_SIZE = 1000 * 1000
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    # Every path requested, to tell downloaded content from copied one.
+    requests = []
+
+    def do_GET(self):
+        QuietHandler.requests.append(self.path)
+        super().do_GET()
+
     def log_message(self, *args):
         pass
 
@@ -92,8 +101,11 @@ def main():
         def entry(relative):
             return next(e for e in published_manifest()["files"] if e["path"] == relative)
 
+        def chunk_relative(digest):
+            return "chunks/" + digest
+
         def chunk_file(digest):
-            return publish / "chunks" / digest
+            return publish / chunk_relative(digest)
 
         publish_manifest()
         manifest_tool("verify", str(publish), "--public-key", public_key,
@@ -130,11 +142,18 @@ def main():
         base_url = f"http://127.0.0.1:{server.server_address[1]}/"
 
         def run(*extra, key_hex=public_key):
+            QuietHandler.requests.clear()
             result = subprocess.run(
                 [str(launcher), "--headless", "--dir", str(game), "--base-url", base_url,
                  "--public-key", key_hex, *extra],
                 capture_output=True, text=True, timeout=120)
             return result.returncode, result.stdout + result.stderr
+
+        def fetched(relative):
+            """How often each chunk of `relative` was requested by the last run."""
+            e = entry(relative)
+            return [QuietHandler.requests.count("/" + chunk_relative(c["sha256"]))
+                    for c in e.get("chunks", [e])]
 
         def same(relative):
             local = game / relative
@@ -147,6 +166,8 @@ def main():
                   ["readme.txt", "empty", "data/exact.bin", "data/big.bin", "data/big copy.bin",
                    "data/even.bin", "data/sub/näme with space.txt", "start.sh"]),
               "all files downloaded intact, split ones reassembled")
+        check(fetched("data/big.bin") == [1, 1, 1, 1] and "(copied from data/big" in output,
+              "content of identical files is downloaded once and copied")
         check(os.access(game / "start.sh", os.X_OK), "executable bit set")
         check(all(int((game / e["path"]).stat().st_mtime) == e["mtime"]
                   for e in published_manifest()["files"])
@@ -169,8 +190,37 @@ def main():
 
         (game / "data" / "big.bin").write_bytes(b"x" * (3 * 1024 * 1024))
         code, output = run("--no-launch")
-        check(code == 0 and same("data/big.bin") and "1 file needs" in output,
-              "locally modified split file is repaired")
+        check(code == 0 and same("data/big.bin") and "1 file needs" in output
+              and "(copied from data/big copy.bin)" in output
+              and fetched("data/big.bin") == [0, 0, 0, 0],
+              "locally modified split file is repaired from an identical local file")
+
+        # A release moving a file: its content is taken from the old path,
+        # which is removed afterwards.
+        (files / "data" / "even.bin").rename(files / "data" / "moved.bin")
+        publish_manifest()
+        code, output = run("--no-launch")
+        check(code == 0 and same("data/moved.bin") and not (game / "data" / "even.bin").exists()
+              and fetched("data/moved.bin") == [0, 0],
+              "moved file is copied from its old path instead of downloaded")
+        (files / "data" / "moved.bin").rename(files / "data" / "even.bin")
+        publish_manifest()
+        run("--no-launch")
+
+        # A source corrupted without changing size or modification time looks
+        # intact to the state file; copying from it must notice and download.
+        copy = game / "data" / "big copy.bin"
+        stat = copy.stat()
+        copy.write_bytes(b"y" * stat.st_size)
+        os.utime(copy, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        (game / "data" / "big.bin").unlink()
+        code, output = run("--no-launch")
+        check(code == 0 and same("data/big.bin") and fetched("data/big.bin") == [1, 1, 1, 1]
+              and "Not copying data/big.bin from data/big copy.bin" in output,
+              "corrupt local source is detected and the file downloaded instead")
+        code, output = run("--no-launch")
+        check(code == 0 and same("data/big copy.bin") and fetched("data/big copy.bin") == [0, 0, 0, 0],
+              "corrupt local source is repaired by the next sync")
 
         # A release in which a whole file grows beyond the chunk size.
         (files / "data" / "exact.bin").write_bytes(os.urandom(CHUNK_SIZE + 1))
