@@ -147,7 +147,22 @@ else()
 endif()
 
 add_subdirectory("${IGWL_VENDOR_DIR}/curl" "${CMAKE_BINARY_DIR}/vendor/curl" EXCLUDE_FROM_ALL SYSTEM)
-target_compile_options(libcurl_static PRIVATE ${_igwl_quiet})
+# Where curl compiles its sources depends on the platform: on Windows it
+# builds them once in the object library libcurl_object and only packs those
+# into libcurl_static, elsewhere libcurl_static compiles them itself. Options
+# meant for curl's code therefore go to whichever of the two exists.
+#
+# wine's getaddrinfo() packs its result list without padding, so the entry
+# after an IPv6 address sits only 4 byte aligned. curl walks that list, and
+# the UBSan alignment check of Debug builds (see cmake/ZigToolchain.cmake)
+# would trap on it and kill the launcher on its first request. x86 handles
+# the misaligned reads fine, so only that one check is dropped, only for curl.
+foreach(_igwl_curl_target libcurl_object libcurl_static)
+    if(TARGET ${_igwl_curl_target})
+        target_compile_options(${_igwl_curl_target} PRIVATE
+            ${_igwl_quiet} -fno-sanitize=alignment)
+    endif()
+endforeach()
 add_library(igwl::curl ALIAS libcurl_static)
 
 # --- FLTK --------------------------------------------------------------------

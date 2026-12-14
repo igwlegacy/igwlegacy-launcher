@@ -374,7 +374,8 @@ runtime needs a newer glibc than the one pinned. Trapping keeps every check
 without the runtime: a violation becomes an illegal instruction instead of a
 printed diagnostic. The flag must not reach other configurations: zig reads
 it as a request to turn the checks on, so it would add them to release
-builds as well.
+builds as well. curl is built without the alignment check, because wine's
+`getaddrinfo()` returns misaligned list entries that would trip it.
 
 ## Layout
 
