@@ -113,16 +113,19 @@ set(CMAKE_CXX_COMPILER_AR   "${_igwl_ar}"     CACHE FILEPATH "zig ar" FORCE)
 set(CMAKE_C_COMPILER_RANLIB   "${_igwl_ranlib}" CACHE FILEPATH "zig ranlib" FORCE)
 set(CMAKE_CXX_COMPILER_RANLIB "${_igwl_ranlib}" CACHE FILEPATH "zig ranlib" FORCE)
 
-# zig enables UBSan in debug builds and services it by linking its own runtime,
-# which calls glibc functions newer than the glibc the Linux triples pin.
-# Trapping keeps every check but needs no runtime, so a violation becomes an
-# illegal instruction instead of a printed diagnostic. Release builds, where
-# zig turns the checks off, are unaffected.
+# zig enables UBSan at -O0, i.e. in Debug builds, and services it by linking
+# its own runtime, which calls glibc functions newer than the glibc the Linux
+# triples pin. Trapping keeps every check but needs no runtime, so a violation
+# becomes an illegal instruction instead of a printed diagnostic.
+#
+# This has to stay limited to Debug: zig takes -fsanitize-trap=undefined as a
+# request to turn the checks on, not only to change how they report, so the
+# flag would put them into optimised builds too, where zig leaves them off.
 #
 # Plain assignment, not append: this file is re-read once per language and
 # again for every try_compile, and appending would stack the flags up.
-set(CMAKE_C_FLAGS_INIT "-fsanitize-trap=undefined")
-set(CMAKE_CXX_FLAGS_INIT "-fsanitize-trap=undefined")
+set(CMAKE_C_FLAGS_DEBUG_INIT "-fsanitize-trap=undefined")
+set(CMAKE_CXX_FLAGS_DEBUG_INIT "-fsanitize-trap=undefined")
 
 # There is no target sysroot on disk - zig resolves the target headers and
 # libraries internally. Pointing CMAKE_FIND_ROOT_PATH at an empty directory

@@ -137,13 +137,16 @@ def build_one(target, config, jobs=None, clean=False):
     output = build_dir(target, config)
     stamp = output / ".igwl-build-inputs"
     data = json.loads(TARGETS.read_text())
-    inputs = json.dumps({"zig": data["zig"], "cpu": data["cpu"], **PLATFORMS[target]},
+    inputs = json.dumps({"zig": data["zig"], "cpu": data["cpu"], **PLATFORMS[target],
+                         "toolchain": sha256(TOOLCHAIN)},
                         sort_keys=True) + "\n"
 
     # The target triple is baked into the generated compiler shims rather than
     # into the compile command lines, so ninja cannot see it change and would
     # report "no work to do" against the old artifacts. Editing targets.json
-    # therefore has to discard the build directory.
+    # therefore has to discard the build directory. The same goes for the
+    # toolchain file: the compiler flags it sets only seed the CMake cache on
+    # the first configure, so a changed flag would never reach an old tree.
     if stamp.is_file() and stamp.read_text() != inputs:
         print(f"build inputs changed, discarding {output}", flush=True)
         clean = True

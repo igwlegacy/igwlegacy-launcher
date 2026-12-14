@@ -364,13 +364,17 @@ it builds for and keeps `find_package` away from host libraries.
 Because the triple lives in those shims rather than on the compile command
 lines, ninja cannot see it change. `dev.py` records the inputs from
 `targets.json` per build directory and discards the directory when they
-change, instead of reporting "no work to do" against stale artifacts.
+change, instead of reporting "no work to do" against stale artifacts. It does
+the same when the toolchain file changes, since the compiler flags it sets
+only seed the CMake cache of a new build directory.
 
-One flag the toolchain adds everywhere is `-fsanitize-trap=undefined`. zig
-enables UBSan in debug builds and links its own runtime for it, and that
+One flag the toolchain adds to Debug builds is `-fsanitize-trap=undefined`.
+zig enables UBSan in debug builds and links its own runtime for it, and that
 runtime needs a newer glibc than the one pinned. Trapping keeps every check
 without the runtime: a violation becomes an illegal instruction instead of a
-printed diagnostic. Release builds are unaffected.
+printed diagnostic. The flag must not reach other configurations: zig reads
+it as a request to turn the checks on, so it would add them to release
+builds as well.
 
 ## Layout
 
