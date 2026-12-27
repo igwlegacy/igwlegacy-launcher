@@ -2,6 +2,7 @@
 """End-to-end test of a launcher binary against a local HTTP server.
 
     ./tools/e2e-test.py dist/igwlegacy-launcher
+    ./tools/e2e-test.py dist/igwlegacy-launcher ~/retail  # with retail's files
 
 Publishes a small game with tools/manifest.py, using a small chunk size so
 that some files are published as a single chunk and others split into
@@ -15,6 +16,12 @@ between releases, removal of a file the manifest dropped, the launch step, the s
 saved in igwlegacy-launcher-config.json next to the binary, and refusal of a
 tampered manifest, a wrong key, and a chunk on the server that does not
 match its hash.
+
+--check-retail is tested with files of the right names and wrong contents.
+That it accepts retail's own files and notices a single changed byte among
+them is only tested when the directory of a retail installation is given, as
+these files can't be part of this repository. It is only read. Use a release
+build for that: a debug build takes half a minute to hash them once.
 """
 
 import functools
@@ -53,10 +60,75 @@ def manifest_tool(*args):
                           check=True, capture_output=True, text=True).stdout
 
 
+def test_check_retail(launcher, work, retail, check):
+    listed = [line[66:] for line in
+              (TOOLS.parent / "assets" / "igw-steam-31700-11348.sha256").read_text().splitlines()
+              if line.endswith(".pk3")]
+
+    def run(directory):
+        result = subprocess.run([str(launcher), "--check-retail", str(directory)],
+                                capture_output=True, text=True, timeout=240)
+        return result.returncode, result.stdout + result.stderr
+
+    fake = work / "fake retail"
+    fake.mkdir()
+    code, output = run(fake)
+    check(code == 1 and "no directory base" in output,
+          "--check-retail refuses a directory that is no installation")
+    code, output = run(work / "nowhere")
+    check(code == 1 and "no directory base" in output,
+          "--check-retail refuses a directory that doesn't exist")
+
+    for name in listed:
+        (fake / name).parent.mkdir(parents=True, exist_ok=True)
+        (fake / name).write_bytes(b"not retail's")
+    (fake / "base" / "mod.pk3").write_bytes(b"a mod's")
+    (fake / listed[0]).unlink()
+    (fake / listed[1]).write_bytes(b"")
+    code, output = run(fake)
+    check(code == 1 and f"Missing: {listed[0]}\n" in output
+          and all(f"Different from the Steam version: {name}\n" in output for name in listed[1:])
+          and "retail's 27 .pk3 files: 1 missing, 26 different" in output,
+          "--check-retail names every missing and different file")
+    check("mod.pk3" not in output, "--check-retail ignores other .pk3 files")
+
+    (fake / "dedicated server").rename(fake / "server")
+    code, output = run(fake)
+    check(code == 1 and "Different from the Steam version: server/base/maps.pk3\n" in output
+          and "dedicated server" not in output,
+          "--check-retail finds the server's files in server/ as well")
+
+    if retail is None:
+        print("skip  --check-retail on retail's own files: no installation given")
+        return
+    # Links in the Steam version's layout, whichever of the two the given
+    # installation has.
+    links = work / "retail"
+    for name in listed:
+        source = retail / name
+        if not source.exists():
+            source = retail / name.replace("dedicated server/", "server/", 1)
+        (links / name).parent.mkdir(parents=True, exist_ok=True)
+        (links / name).symlink_to(source.resolve())
+    code, output = run(links)
+    check(code == 0 and "All 27 retail .pk3 files are those of the Steam version" in output,
+          "--check-retail accepts retail's own files")
+    changed = links / "base" / "zpatch114.pk3"
+    data = bytearray(changed.read_bytes())
+    data[len(data) // 2] ^= 1
+    changed.unlink()    # the link, not retail's file
+    changed.write_bytes(data)
+    code, output = run(links)
+    check(code == 1 and "0 missing, 1 different" in output
+          and "Different from the Steam version: base/zpatch114.pk3\n" in output,
+          "--check-retail notices a single changed byte")
+
+
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
     launcher = Path(sys.argv[1]).resolve()
+    retail = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
     work = Path(tempfile.mkdtemp(prefix="igwl-e2e-"))
     failures = []
 
@@ -301,6 +373,8 @@ def main():
               "manifest.py verify notices the corrupt files")
 
         server.shutdown()
+
+        test_check_retail(launcher, work, retail, check)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

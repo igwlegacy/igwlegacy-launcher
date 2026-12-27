@@ -104,11 +104,21 @@ regenerate it is in `src/icon.rc`.
 ```
 igwlegacy-launcher [--headless] [--no-launch] [--dir PATH]
                    [--base-url URL] [--public-key HEX] [--version] [--help]
+igwlegacy-launcher --check-retail PATH
 ```
 
 `--headless` syncs without a window and prints progress, `--no-launch`
 skips starting the game. `--base-url` and `--public-key` override the
 configured values for one run, which is mostly useful for testing.
+
+`--check-retail` checks the 27 `.pk3` files of the retail game installed in
+`PATH`, the directory that holds `base/`, against the SHA-256 checksums of
+the Steam version and exits with 0 only if all of them are there and right.
+It names each file that is missing or different, changes nothing and needs
+no network. The dedicated server's files may be in `dedicated server/`, as
+in the Steam version, or in `server/`, as in the game the launcher installs.
+The checksums are `assets/igw-steam-31700-11348.sha256`, a copy of the file
+in igwlegacy's `docs/checksums/`, and are compiled into the launcher.
 
 ### Configuration
 
@@ -197,6 +207,7 @@ as `:` or `\`, names differing only in case) are rejected by the launcher.
 
 ```sh
 ./tools/e2e-test.py build/linux-64-debug/bin/igwlegacy-launcher
+./tools/e2e-test.py build/linux-64-release/bin/igwlegacy-launcher <retail>  # see below
 ```
 
 publishes a small signed test game with a small chunk size, so that it has
@@ -206,6 +217,12 @@ executable bit, rerun, repair, copying identical and moved files instead of
 downloading them again, a file growing beyond the chunk size, removal
 of dropped files, launch, the server URL from the config file, and refusal
 of tampered manifests and chunks. CI runs it on the linux-64 release binary.
+
+It also tests `--check-retail`, with files of the right names and wrong
+contents. Only with `<retail>`, the directory of a retail installation, does
+it test that retail's own files are accepted and that a single changed byte
+is noticed. CI doesn't have these files and skips that. A debug build takes
+half a minute to hash them, a release build one second.
 
 ## Quick start
 
@@ -381,14 +398,15 @@ builds as well. curl is built without the alignment check, because wine's
 
 | Path                       | What it is                                               |
 | -------------------------- | -------------------------------------------------------- |
-| `src/`                     | The launcher: `gui`, `sync`, `manifest`, `settings`, `http`, `crypto`, `platform`, `assets.h` |
+| `src/`                     | The launcher: `gui`, `sync`, `manifest`, `settings`, `http`, `crypto`, `hash_file`, `retail`, `platform`, `assets.h` |
 | `vendor/`                  | The libraries, as git submodules                         |
 | `assets/logo_flat.png`     | The logo shown in the window, embedded at build time     |
 | `assets/logo.png`          | The square logo `assets/logo.ico` is generated from      |
 | `assets/logo.ico`          | Icon of the Windows executables (`src/icon.rc`)          |
+| `assets/igw-steam-31700-11348.sha256` | Checksums of the Steam version's files, embedded at build time |
 | `CMakeLists.txt`           | The project, including configuration and reproducibility flags |
 | `cmake/Vendor.cmake`       | Builds the vendored libraries with pinned options        |
-| `cmake/EmbedFile.cmake`    | Turns a file into a C++ array (used for the logo)        |
+| `cmake/EmbedFile.cmake`    | Turns a file into a C++ array (the logo, the checksums)  |
 | `cmake/LinuxSysroot.cmake` | X11 headers and link stubs for the Linux targets         |
 | `cmake/linux-stubs/`       | Symbol lists the link stubs are generated from           |
 | `tools/manifest.py`        | Key generation, manifest building and signing            |

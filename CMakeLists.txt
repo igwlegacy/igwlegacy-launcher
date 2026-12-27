@@ -106,6 +106,7 @@ add_executable(igwlegacy_launcher
     src/main.cpp
     src/manifest.cpp
     src/platform.cpp
+    src/retail.cpp
     src/settings.cpp
     src/sync.cpp
 )
@@ -141,6 +142,7 @@ target_include_directories(igwlegacy_launcher PRIVATE
 )
 
 igwl_embed(igwlegacy_launcher assets/logo_flat.png logo_flat_png)
+igwl_embed(igwlegacy_launcher assets/igw-steam-31700-11348.sha256 retail_sha256)
 
 if(WIN32)
     # WIN32_EXECUTABLE above makes CMake pass -mwindows, which zig accepts

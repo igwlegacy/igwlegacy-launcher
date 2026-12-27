@@ -1,6 +1,7 @@
 #include "gui.h"
 #include "http.h"
 #include "platform.h"
+#include "retail.h"
 #include "settings.h"
 #include "sync.h"
 
@@ -39,6 +40,9 @@ const char kUsage[] =
     "  --headless         sync without a window, printing progress to stdout\n"
     "  --no-launch        only sync, do not start the game afterwards\n"
     "  --dir PATH         directory to sync (default: the launcher's directory)\n"
+    "  --check-retail PATH\n"
+    "                     only check the .pk3 files of the retail game installed in\n"
+    "                     PATH against those of the Steam version, then exit\n"
     "  --base-url URL     server to sync from, for this run only (default: the\n"
     "                     one set in the window, saved next to the launcher in\n"
     "                     igwlegacy-launcher-config.json, else " IGWL_BASE_URL ")\n"
@@ -92,6 +96,18 @@ int run_headless(const igwl::SyncOptions& options, bool launch) {
     return 0;
 }
 
+// --check-retail: exits with 0 only if every retail .pk3 file is right.
+int run_check_retail(const fs::path& directory) {
+    ConsoleObserver observer;
+    std::atomic<bool> cancel(false);
+    const igwl::RetailCheck result = igwl::check_retail(directory, observer, cancel);
+    if (!result.ok) {
+        std::cerr << "error: " << result.error << std::endl;
+        return 1;
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -123,6 +139,10 @@ int main(int argc, char** argv) {
             // so non-ASCII directories should rather be given via the default.
             options.root = fs::absolute(fs::path(argv[++i]));
             root_given = true;
+        } else if (arg == "--check-retail" && has_value) {
+            // Encoded like --dir's path.
+            igwl::platform::attach_parent_console();
+            return run_check_retail(fs::absolute(fs::path(argv[++i])));
         } else if (arg == "--base-url" && has_value) {
             base_url_override = argv[++i];
         } else if (arg == "--public-key" && has_value) {
