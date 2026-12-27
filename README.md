@@ -404,6 +404,7 @@ builds as well. curl is built without the alignment check, because wine's
 | `assets/logo.png`          | The square logo `assets/logo.ico` is generated from      |
 | `assets/logo.ico`          | Icon of the Windows executables (`src/icon.rc`)          |
 | `assets/igw-steam-31700-11348.sha256` | Checksums of the Steam version's files, embedded at build time |
+| `docs/`                    | Proposals                                                |
 | `CMakeLists.txt`           | The project, including configuration and reproducibility flags |
 | `cmake/Vendor.cmake`       | Builds the vendored libraries with pinned options        |
 | `cmake/EmbedFile.cmake`    | Turns a file into a C++ array (the logo, the checksums)  |
