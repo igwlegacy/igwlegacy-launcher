@@ -364,6 +364,15 @@ void style_start_button(Fl_Button* button, const Theme& theme) {
     button->labelfont(FL_HELVETICA_BOLD);
 }
 
+// Adds the launcher's version to the window being built, at the right end of
+// the given area. Dimmed, as it is only there to be looked up.
+void add_version_label(int x, int y, int w, int h, const Theme& theme) {
+    Fl_Box* version = new Fl_Box(x, y, w, h, "v" IGWL_VERSION);
+    version->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
+    version->labelsize(12);
+    version->labelcolor(fl_color_average(theme.text, theme.background, 0.6f));
+}
+
 // Clicks on the logo, each within the gap (seconds) of the previous one,
 // that switch from the minimal to the full view.
 const int kSwitchClicks = 4;
@@ -545,13 +554,15 @@ private:
         mini_status_->align(FL_ALIGN_TOP_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_WRAP | FL_ALIGN_CLIP);
         mini_status_->labelsize(14);
 
+        add_version_label(x, 289, w, 16, theme);
+
         // No resizable widget: the window keeps its size.
         mini_window_->end();
     }
 
     // The original window, kept as the fallback.
     void build_full_view(const Theme& theme) {
-        full_window_ = new Fl_Double_Window(600, 415, "IGW Legacy Launcher " IGWL_VERSION);
+        full_window_ = new Fl_Double_Window(600, 430, "IGW Legacy Launcher " IGWL_VERSION);
         full_window_->callback(on_close, this);
 
         status_ = new Fl_Box(15, 10, 570, 30);
@@ -593,6 +604,10 @@ private:
         start_button_ = new Fl_Return_Button(490, 375, 95, 28, "Start");
         style_start_button(start_button_, theme);
         start_button_->callback(on_start, this);
+
+        // Below the buttons, which take up the corner. As wide as the log, so
+        // that it stays at the right edge when the window is resized.
+        add_version_label(15, 408, 570, 16, theme);
 
         full_window_->resizable(log_);
         full_window_->end();

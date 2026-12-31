@@ -81,6 +81,9 @@ The launcher opens a compact 1024x319 window: the logo on the left and,
 to its right, the server URL, Start, a progress bar for the whole sync and
 a status line. While a sync runs, Start turns into Cancel.
 
+Both this window and the full one below show the launcher's version in the
+bottom right corner.
+
 Clicking the logo four times in a row switches to the full window for
 troubleshooting, which adds the log (selectable and copyable), a progress
 bar for the current file and a separate Quit/Cancel button. A sync in
