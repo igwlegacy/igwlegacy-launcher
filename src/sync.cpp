@@ -1,6 +1,7 @@
 #include "sync.h"
 
 #include "crypto.h"
+#include "download.h"
 #include "hash_file.h"
 #include "http.h"
 #include "manifest.h"
@@ -21,10 +22,9 @@ namespace igwl {
 
 namespace {
 
-// Upper bounds for what is downloaded into memory; a real manifest with a
+// Upper bound for what is downloaded into memory; a real manifest with a
 // million entries is still well below this.
 const std::size_t kMaxManifestSize = 256u << 20;
-const std::size_t kMaxSignatureSize = 1024;
 
 // Read size when copying local files.
 const std::size_t kCopyChunk = 1u << 20;
@@ -59,15 +59,6 @@ std::string format_size(std::uint64_t bytes) {
 
 std::int64_t modification_time(const fs::path& file) {
     return static_cast<std::int64_t>(fs::last_write_time(file).time_since_epoch().count());
-}
-
-std::string trim(const std::string& text) {
-    const char* whitespace = " \t\r\n";
-    const std::size_t begin = text.find_first_not_of(whitespace);
-    if (begin == std::string::npos) {
-        return std::string();
-    }
-    return text.substr(begin, text.find_last_not_of(whitespace) - begin + 1);
 }
 
 // The state file is a cache: if it is missing or unreadable, the sync just
@@ -168,14 +159,10 @@ public:
         : options_(options),
           observer_(observer),
           cancel_(cancel),
-          base_url_(options.base_url),
+          base_url_(with_trailing_slash(options.base_url)),
           state_dir_(options.root / kStateDirectory),
           state_file_(state_dir_ / "state.json"),
-          download_file_(state_dir_ / "download.part") {
-        if (base_url_.empty() || base_url_[base_url_.size() - 1] != '/') {
-            base_url_ += '/';
-        }
-    }
+          download_file_(state_dir_ / "download.part") {}
 
     SyncResult run() {
         SyncResult result;
@@ -210,16 +197,6 @@ public:
 private:
     // Step 1: download and verify the manifest.
     Manifest fetch_manifest() {
-        std::vector<std::uint8_t> public_key;
-        if (options_.public_key_hex.empty()) {
-            throw std::runtime_error(
-                "This launcher build has no manifest public key configured, so it "
-                "cannot verify any update. Set IGWL_MANIFEST_PUBLIC_KEY when building.");
-        }
-        if (!hex_decode(options_.public_key_hex, public_key) || public_key.size() != 32) {
-            throw std::runtime_error("The configured manifest public key is malformed.");
-        }
-
         observer_.status("Downloading the file list");
         observer_.log("Fetching " + base_url_ + "manifest.json");
         Throttle throttle;
@@ -229,23 +206,8 @@ private:
             }
             return !cancel_.load();
         };
-        const std::string text = http_.get_string(base_url_ + "manifest.json", kMaxManifestSize, progress);
-        const std::string signature_hex =
-            trim(http_.get_string(base_url_ + "manifest.json.sig", kMaxSignatureSize, progress));
-
-        std::vector<std::uint8_t> signature;
-        if (!hex_decode(signature_hex, signature) || signature.size() != 64) {
-            throw std::runtime_error("manifest.json.sig is malformed");
-        }
-        // Verified before parsing, so the JSON parser only ever sees content
-        // the publisher signed.
-        if (!ed25519_verify(public_key, signature, text)) {
-            throw std::runtime_error(
-                "The signature of manifest.json is invalid. Refusing to sync: the "
-                "server content was not published with the expected key.");
-        }
-
-        Manifest manifest = parse_manifest(text);
+        const Manifest manifest = parse_manifest(download_signed(
+            http_, base_url_, "manifest.json", kMaxManifestSize, options_.public_key_hex, progress));
         std::uint64_t total = 0;
         for (const ManifestFile& file : manifest.files) {
             total += file.size;
@@ -520,16 +482,23 @@ private:
 
         Sha256 file_hash;
         std::uint64_t received = 0;
+        const HttpClient::Sink write = [&](const char* data, std::size_t size) {
+            output.write(data, static_cast<std::streamsize>(size));
+            file_hash.update(data, size);
+            return static_cast<bool>(output);
+        };
         for (std::size_t i = 0; i < file.chunks.size(); ++i) {
             const ManifestChunk& chunk = file.chunks[i];
-            // Names the chunk in error messages; the server-side name alone
-            // would not tell which file is affected.
-            const std::string what = file.chunks.size() == 1
-                                         ? file.path
-                                         : "chunk " + std::to_string(i + 1) + "/" +
-                                               std::to_string(file.chunks.size()) + " of " + file.path;
-            download_chunk(base_url_ + chunk_url_path(chunk), what, chunk, output, file_hash, received,
-                           on_progress);
+            ChunkNames names;
+            names.what = file.chunks.size() == 1
+                             ? file.path
+                             : "chunk " + std::to_string(i + 1) + "/" +
+                                   std::to_string(file.chunks.size()) + " of " + file.path;
+            names.listed_in = "manifest.json";
+            names.target = download_file_;
+            download_chunk(http_, base_url_, chunk, names, cancel_, write,
+                           [&](std::uint64_t got) { on_progress(received + got); });
+            received += chunk.size;
         }
         output.close();
         if (output.fail()) {
@@ -541,60 +510,6 @@ private:
             throw std::runtime_error("reassembled " + file.path +
                                      " does not match the manifest; manifest.json is inconsistent");
         }
-    }
-
-    // Appends one chunk from `url` to `output`, feeding it into `file_hash`
-    // and advancing `received`, and checks it against `chunk` before the
-    // next one is fetched.
-    template <typename Callback>
-    void download_chunk(const std::string& url, const std::string& what, const ManifestChunk& chunk,
-                        fs::ofstream& output, Sha256& file_hash, std::uint64_t& received,
-                        Callback on_progress) {
-        Sha256 hash;
-        std::uint64_t got = 0;
-        bool write_failed = false;
-        try {
-            http_.get(
-                url,
-                [&](const char* data, std::size_t size) {
-                    // Refuse more data than announced right away instead of
-                    // filling the disk with whatever the server sends.
-                    if (got + size > chunk.size) {
-                        return false;
-                    }
-                    output.write(data, static_cast<std::streamsize>(size));
-                    if (!output) {
-                        write_failed = true;
-                        return false;
-                    }
-                    hash.update(data, size);
-                    file_hash.update(data, size);
-                    got += size;
-                    return true;
-                },
-                [&](std::uint64_t, std::uint64_t) {
-                    on_progress(received + got);
-                    return !cancel_.load();
-                });
-        } catch (const SinkAborted&) {
-            // The sink above refused data: either the disk write failed
-            // (reported below) or the server sent more than announced.
-            if (!write_failed) {
-                throw std::runtime_error("the server sent more data for " + what +
-                                         " than manifest.json lists; the server copy is "
-                                         "inconsistent with manifest.json");
-            }
-        }
-
-        if (write_failed) {
-            throw std::runtime_error("could not write " + download_file_.u8string() + " (disk full?)");
-        }
-        if (got != chunk.size || hash.hex_digest() != chunk.sha256) {
-            throw std::runtime_error("downloaded " + what +
-                                     " does not match the manifest; the server copy is "
-                                     "inconsistent with manifest.json");
-        }
-        received += got;
     }
 
     // Step 4: delete what earlier syncs installed but the manifest dropped.
@@ -674,7 +589,7 @@ private:
     const SyncOptions& options_;
     SyncObserver& observer_;
     const std::atomic<bool>& cancel_;
-    std::string base_url_;
+    const std::string base_url_;
     const fs::path state_dir_;
     const fs::path state_file_;
     const fs::path download_file_;

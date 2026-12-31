@@ -416,7 +416,7 @@ builds as well. curl is built without the alignment check, because wine's
 
 | Path                       | What it is                                               |
 | -------------------------- | -------------------------------------------------------- |
-| `src/`                     | The launcher: `gui`, `sync`, `manifest`, `settings`, `http`, `crypto`, `hash_file`, `retail`, `platform`, `assets.h` |
+| `src/`                     | The launcher: `gui`, `sync`, `download`, `manifest`, `settings`, `http`, `crypto`, `hash_file`, `retail`, `platform`, `assets.h` |
 | `vendor/`                  | The libraries, as git submodules                         |
 | `assets/logo_flat.png`     | The logo shown in the window, embedded at build time     |
 | `assets/logo.png`          | The square logo `assets/logo.ico` is generated from      |

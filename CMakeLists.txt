@@ -100,6 +100,7 @@ endfunction()
 
 add_executable(igwlegacy_launcher
     src/crypto.cpp
+    src/download.cpp
     src/gui.cpp
     src/hash_file.cpp
     src/http.cpp

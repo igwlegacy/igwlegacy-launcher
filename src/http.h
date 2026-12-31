@@ -24,6 +24,19 @@ public:
         : std::runtime_error("download of " + url + " aborted") {}
 };
 
+// Thrown by HttpClient::get when the server answered with another status than
+// 200, so that callers can tell a missing file (404) from other failures.
+class HttpStatusError : public std::runtime_error {
+public:
+    HttpStatusError(const std::string& url, long status)
+        : std::runtime_error(url + ": HTTP status " + std::to_string(status)), status_(status) {}
+
+    long status() const { return status_; }
+
+private:
+    long status_;
+};
+
 class HttpClient {
 public:
     // Receives the body in chunks; return false to abort the transfer.
@@ -37,8 +50,9 @@ public:
     ~HttpClient();
 
     // Fetches `url`, streaming the body into `sink`. Throws Cancelled when
-    // `progress` asked to stop, SinkAborted when `sink` refused data and
-    // std::runtime_error on any other failure (network, TLS, HTTP status).
+    // `progress` asked to stop, SinkAborted when `sink` refused data,
+    // HttpStatusError unless the HTTP status is 200 and std::runtime_error on
+    // any other failure (network, TLS).
     void get(const std::string& url, const Sink& sink, const Progress& progress);
 
     // Convenience wrapper: the whole body as a string, refusing anything

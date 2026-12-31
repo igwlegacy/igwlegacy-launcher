@@ -87,6 +87,10 @@ void HttpClient::get(const std::string& url, const Sink& sink, const Progress& p
     // Threads other than the main one must not get SIGPIPE/SIGALRM.
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
+    // Fail before the body of an error page gets to the sink, which would
+    // take it for the file, and may refuse it as too large.
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+
     const std::string ca_bundle = platform::ca_bundle();
     if (!ca_bundle.empty()) {
         curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle.c_str());
@@ -112,14 +116,14 @@ void HttpClient::get(const std::string& url, const Sink& sink, const Progress& p
     if (transfer.sink_failed) {
         throw SinkAborted(url);
     }
-    if (result != CURLE_OK) {
+    if (result != CURLE_OK && result != CURLE_HTTP_RETURNED_ERROR) {
         throw std::runtime_error(url + ": " + (error[0] ? error : curl_easy_strerror(result)));
     }
 
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     if (status != 200) {
-        throw std::runtime_error(url + ": HTTP status " + std::to_string(status));
+        throw HttpStatusError(url, status);
     }
 }
 
