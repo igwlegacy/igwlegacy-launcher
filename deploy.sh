@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Releases the launcher: on GitHub, where new players download it, and on
-# igwlegacy.com, where launchers update themselves from.
+# Releases the launcher: on igwlegacy.com, where launchers update themselves
+# from, and then on GitHub, where new players download it.
 #
 #   ./deploy.sh 0.6.0        raise the version to 0.6.0 and release it
 #   ./deploy.sh              release the version in CMakeLists.txt, or go on with
 #                            a release that stopped halfway
-#   ./deploy.sh --dry-run    only check and build, without publishing anything
+#   ./deploy.sh --dry-run    only check, build and test, without publishing
+#   ./deploy.sh --no-github  only igwlegacy.com
 #   ./deploy.sh --with-game  also publish the game and the website if they differ
 #                            from those online
 #
-# CI builds and tests the release and publishes it on GitHub. Then igwlegacy's
-# ./dev.py deploy builds the same launcher here, compares it with the release,
-# signs it and uploads it. That always uploads the game and the website of
-# igwlegacy's working tree as well, so this stops if they would change, unless
-# --with-game is given.
+# The launcher is built and tested here, and igwlegacy's ./dev.py deploy signs
+# and uploads it. That always uploads the game and the website of igwlegacy's
+# working tree as well, so this stops if they would change, unless --with-game
+# is given. CI then builds the same launcher for the release on GitHub. This
+# doesn't wait for it, so CI's tests on Windows only finish once players have
+# the launcher.
 #
 # IGWLEGACY_DIR is igwlegacy's checkout, by default the one next to this one.
 set -euo pipefail
@@ -86,34 +88,36 @@ check_game() {
     fi
 }
 
-# Has CI build, test and publish the release of the pushed commit, and waits.
+# Has CI build, test and publish the release of the pushed commit, without
+# waiting for it.
 release_on_github() {
-    local commit known run
+    local commit running
+    if gh release view "v$version" >/dev/null 2>&1; then
+        gh release download "v$version" --pattern SHA256SUMS --dir "$scratch"
+        cmp "$scratch/SHA256SUMS" dist/SHA256SUMS ||
+            fail "v$version on GitHub differs from the build of this commit"
+        echo "v$version is released already, with the same binaries"
+        return
+    fi
     commit=$(git rev-parse HEAD)
-    runs() {
-        gh run list --workflow "$workflow" --event workflow_dispatch --commit "$commit" \
-            --json databaseId --jq '.[].databaseId' | sort
-    }
-    known=$(runs)
+    running=$(gh run list --workflow "$workflow" --event workflow_dispatch --commit "$commit" \
+        --json status,url --jq '[.[] | select(.status != "completed")][0].url // empty')
+    if [ -n "$running" ]; then
+        echo "CI is still working on it: $running"
+        return
+    fi
     gh workflow run "$workflow" --ref main -f publish-release=true
-    # The new run takes a moment to be listed.
-    run=
-    for _ in $(seq 30); do
-        sleep 2
-        run=$(comm -13 <(echo "$known") <(runs) | tail -n 1)
-        [ -z "$run" ] || break
-    done
-    [ -n "$run" ] || fail "CI didn't start a run for $commit"
-    gh run watch "$run" --exit-status --interval 30 ||
-        fail "CI failed, so nothing was released. See: gh run view $run --log-failed"
+    echo "CI publishes v$version in a while, if its tests pass"
 }
 
 new_version=
 dry_run=false
+github=true
 with_game=false
 for argument in "$@"; do
     case $argument in
         --dry-run) dry_run=true ;;
+        --no-github) github=false ;;
         --with-game) with_game=true ;;
         -h | --help)
             sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"
@@ -166,36 +170,37 @@ if [ "$online_version" = "$version" ] && [ "$online_sums" != "$(built_sums)" ]; 
     fail "a different launcher $version is online already, release this one as a higher version"
 fi
 
+step "Testing"
+python3 -I tools/e2e-test.py dist/igwlegacy-launcher
+
 if $dry_run; then
     step "Dry run: nothing was changed or published"
     exit 0
 fi
 
-step "Releasing v$version on GitHub"
+# Whoever gets the binaries can also get their sources.
+step "Pushing main"
 git push origin main
-if gh release view "v$version" >/dev/null 2>&1; then
-    echo "v$version is released already"
-else
-    release_on_github
-fi
-# deploy compares them too, but not if this version is online already.
-gh release download "v$version" --pattern SHA256SUMS --dir "$scratch"
-cmp "$scratch/SHA256SUMS" dist/SHA256SUMS ||
-    fail "v$version on GitHub differs from the build of this commit"
 
 step "Deploying to $site"
-# Again, as the release takes a while in which igwlegacy may have changed.
+# Again, as igwlegacy may have changed since.
 check_game
-(cd "$igwlegacy" && ./dev.py deploy --launcher "$launcher")
+(cd "$igwlegacy" && ./dev.py deploy --launcher "$launcher" --local-launcher)
 
 step "Checking what is online"
 # The new files can take a moment to arrive everywhere.
-for _ in $(seq 12); do
+for attempt in $(seq 12); do
     read_online
     if [ "$online_version" = "$version" ] && [ "$online_sums" = "$(built_sums)" ]; then
-        echo "launcher $version is released, and launchers update to it"
-        exit 0
+        break
     fi
+    [ "$attempt" -lt 12 ] ||
+        fail "$site has ${online_version:-no launcher} and not the launcher $version that was just deployed"
     sleep 5
 done
-fail "$site has ${online_version:-no launcher} and not the launcher $version that was just deployed"
+echo "launcher $version is online, and launchers update to it"
+
+if $github; then
+    step "Releasing v$version on GitHub"
+    release_on_github
+fi
