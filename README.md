@@ -228,6 +228,20 @@ each binary has that version and the right platform. `build` keeps them, and
 launcher with the game. Launchers from 0.5.0 on
 [update themselves](#how-the-launcher-updates-itself) with it.
 
+#### Releasing the launcher
+
+```sh
+./deploy.sh 0.6.0      # raise the version to 0.6.0 and release it
+./deploy.sh            # release the version in CMakeLists.txt, or go on after a failure
+./deploy.sh --dry-run  # only check and build
+```
+
+pushes `main`, has CI test the launcher and publish it on GitHub, and then runs
+igwlegacy's `./dev.py deploy`, which builds the same launcher here, signs it and
+puts it online for the launchers that update themselves. It expects igwlegacy's
+checkout next to this one. As `deploy` also publishes the game and the website,
+the script stops if they differ from those online, unless `--with-game` is given.
+
 Files with the executable bit set below `<game>` are marked as executable
 in the manifest, and the launcher sets the bit on Linux. Paths that cannot
 exist on both Windows and Linux (reserved names like `CON`, characters such
@@ -477,4 +491,5 @@ builds as well. curl is built without the alignment check, because wine's
 | `cmake/targets.json`       | Platforms, zig triples, CPU baseline and the pinned zig version |
 | `cmake/zig-wrapper.sh.in`  | Template of the generated compiler shims                 |
 | `dev.py`                   | Thin wrapper around the CMake commands                   |
+| `deploy.sh`                | Releases the launcher on GitHub and igwlegacy.com        |
 | `pixi.toml`, `pixi.lock`   | The pinned toolchain                                     |
