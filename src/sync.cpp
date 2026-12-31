@@ -7,6 +7,8 @@
 #include "manifest.h"
 #include "platform.h"
 
+#include "igwl_config.h"
+
 #include <nlohmann/json.hpp>
 
 #include <cctype>
@@ -206,8 +208,22 @@ private:
             }
             return !cancel_.load();
         };
-        const Manifest manifest = parse_manifest(download_signed(
-            http_, base_url_, "manifest.json", kMaxManifestSize, options_.public_key_hex, progress));
+        Manifest manifest;
+        try {
+            manifest = parse_manifest(download_signed(
+                http_, base_url_, "manifest.json", kMaxManifestSize, options_.public_key_hex, progress));
+        } catch (const NewerManifestFormat& error) {
+            throw std::runtime_error(std::string(error.what()) + ". A newer launcher is needed. " +
+                                     how_to_update());
+        } catch (const HttpStatusError& error) {
+            if (error.status() != 404) {
+                throw;
+            }
+            // Also what is left of an address that the game has moved from.
+            throw std::runtime_error(std::string(error.what()) +
+                                     ". Either the server's address is wrong or a newer launcher "
+                                     "is needed. " + how_to_update());
+        }
         std::uint64_t total = 0;
         for (const ManifestFile& file : manifest.files) {
             total += file.size;
@@ -215,6 +231,19 @@ private:
         observer_.log("Manifest verified: " + std::to_string(manifest.files.size()) + " files, " +
                       format_size(total));
         return manifest;
+    }
+
+    // Ends the errors that a newer launcher would solve.
+    std::string how_to_update() const {
+#if IGWL_SELF_UPDATE
+        return "Download it from " IGWL_DOWNLOAD_URL +
+               (options_.update_error.empty()
+                    ? std::string()
+                    : "\n\nThis launcher could not update itself: " + options_.update_error);
+#else
+        // Whoever packaged this build also updates it.
+        return "Update the launcher the way it was installed.";
+#endif
     }
 
     // Step 2: find out which files are missing or differ.

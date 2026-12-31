@@ -2,6 +2,7 @@
 #include "http.h"
 #include "platform.h"
 #include "retail.h"
+#include "self_update.h"
 #include "settings.h"
 #include "sync.h"
 
@@ -14,22 +15,6 @@
 #include <string>
 
 namespace {
-
-// The platform the binary was compiled for, resolved at compile time so that
-// a quick run of any artifact tells which build it is.
-const char* target_platform() {
-#if defined(_WIN64)
-    return "windows-x86_64";
-#elif defined(_WIN32)
-    return "windows-x86";
-#elif defined(__linux__) && defined(__x86_64__)
-    return "linux-x86_64";
-#elif defined(__linux__) && defined(__i386__)
-    return "linux-x86";
-#else
-    return "unknown";
-#endif
-}
 
 const char kUsage[] =
     "usage: igwlegacy-launcher [options]\n"
@@ -48,7 +33,19 @@ const char kUsage[] =
     "                     igwlegacy-launcher-config.json, else " IGWL_BASE_URL ")\n"
     "  --public-key HEX   Ed25519 key the manifest must be signed with\n"
     "                     (default: the key compiled into this build)\n"
+#if IGWL_SELF_UPDATE
+    "  --no-self-update   do not look for a newer launcher, for this run only\n"
+    "  --after-update VERSION\n"
+    "                     start at once, without waiting for Start; what the\n"
+    "                     launcher restarts itself with after it replaced VERSION\n"
     "  --help             show this text\n";
+#else
+    "  --no-self-update   accepted for compatibility: this build does not update\n"
+    "                     itself, update it the way it was installed\n"
+    "  --after-update VERSION\n"
+    "                     start at once, without waiting for Start\n"
+    "  --help             show this text\n";
+#endif
 
 // Prints the sync's progress as plain lines for --headless runs.
 class ConsoleObserver : public igwl::SyncObserver {
@@ -77,10 +74,30 @@ private:
     int last_percent_;
 };
 
-int run_headless(const igwl::SyncOptions& options, bool launch) {
+int run_headless(const igwl::SyncOptions& options, igwl::SelfUpdateOptions update, char** argv,
+                 bool launch) {
     ConsoleObserver observer;
     std::atomic<bool> cancel(false);
-    const igwl::SyncResult result = igwl::run_sync(options, observer, cancel);
+    igwl::report_update(update, observer);
+    igwl::SyncResult result = igwl::update_and_sync(options, update, observer, cancel);
+#if IGWL_SELF_UPDATE
+    if (result.restart) {
+        observer.log("Restarting the launcher");
+        std::string error;
+        int exit_code = 0;
+        // On Linux, this process goes on as the new launcher if it works.
+        if (igwl::platform::restart(update.launcher, argv, {"--after-update", IGWL_VERSION}, true,
+                                    exit_code, error)) {
+            return exit_code;
+        }
+        // The next start is the new launcher.
+        observer.log("Could not restart the launcher: " + error);
+        update.enabled = false;
+        result = igwl::update_and_sync(options, update, observer, cancel);
+    }
+#else
+    (void)argv;
+#endif
     if (!result.ok) {
         std::cerr << "error: " << result.error << std::endl;
         return 1;
@@ -117,6 +134,8 @@ int main(int argc, char** argv) {
     bool headless = false;
     bool launch = true;
     bool root_given = false;
+    igwl::SelfUpdateOptions update;
+    update.enabled = true;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -125,7 +144,7 @@ int main(int argc, char** argv) {
         if (arg == "--version" || arg == "--help" || arg == "-h") {
             igwl::platform::attach_parent_console();
             if (arg == "--version") {
-                std::cout << "igwlegacy-launcher " << IGWL_VERSION << " (" << target_platform() << ")\n";
+                std::cout << "igwlegacy-launcher " << IGWL_VERSION << " (" << igwl::platform::target_platform() << ")\n";
             } else {
                 std::cout << kUsage;
             }
@@ -147,6 +166,11 @@ int main(int argc, char** argv) {
             base_url_override = argv[++i];
         } else if (arg == "--public-key" && has_value) {
             options.public_key_hex = argv[++i];
+        } else if (arg == "--no-self-update") {
+            update.enabled = false;
+        } else if (arg == "--after-update" && has_value) {
+            // Given once per update in a row; the last one counts.
+            update.updated_from = argv[++i];
         } else {
             igwl::platform::attach_parent_console();
             std::cerr << "unknown or incomplete option: " << arg << "\n\n" << kUsage;
@@ -185,16 +209,22 @@ int main(int argc, char** argv) {
     options.protected_files.push_back(launcher);
     options.protected_files.push_back(settings_file);
 
+    update.launcher = launcher;
+    igwl::remove_update_leftovers(update);
+
     igwl::http_global_init();
 
     if (headless) {
         if (!settings_error.empty()) {
             std::cerr << "warning: ignoring settings: " << settings_error << std::endl;
         }
-        return run_headless(options, launch);
+        return run_headless(options, update, argv, launch);
     }
     igwl::GuiContext context;
     context.settings_file = settings_file;
     context.settings_error = settings_error;
+    context.update = update;
+    context.base_url_override = base_url_override;
+    context.argv = argv;
     return igwl::run_gui(options, context, launch);
 }

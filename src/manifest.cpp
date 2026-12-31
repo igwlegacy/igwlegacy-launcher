@@ -77,17 +77,14 @@ void parse_chunks(const nlohmann::json& chunks, ManifestFile& file, std::size_t&
     }
     std::uint64_t sum = 0;
     for (const nlohmann::json& entry : chunks) {
-        if (!entry.is_object() || !entry.contains("size") || !entry["size"].is_number_unsigned() ||
-            !entry.contains("sha256") || !is_sha256_hex(entry["sha256"])) {
+        ManifestChunk chunk;
+        if (!parse_chunk(entry, chunk)) {
             throw std::runtime_error("manifest entry \"" + file.path + "\" has a malformed chunk: " +
                                      entry.dump());
         }
-        ManifestChunk chunk;
-        chunk.size = entry["size"].get<std::uint64_t>();
-        chunk.sha256 = entry["sha256"].get<std::string>();
         // Checked against `size` before adding, so the sum cannot overflow
         // and wrap around to a matching value.
-        if (chunk.size == 0 || chunk.size > file.size - sum) {
+        if (chunk.size > file.size - sum) {
             throw std::runtime_error("manifest entry \"" + file.path +
                                      "\" has chunks that do not add up to its size");
         }
@@ -101,6 +98,16 @@ void parse_chunks(const nlohmann::json& chunks, ManifestFile& file, std::size_t&
 }
 
 }  // namespace
+
+bool parse_chunk(const nlohmann::json& entry, ManifestChunk& chunk) {
+    if (!entry.is_object() || !entry.contains("size") || !entry["size"].is_number_unsigned() ||
+        entry["size"] == 0 || !entry.contains("sha256") || !is_sha256_hex(entry["sha256"])) {
+        return false;
+    }
+    chunk.size = entry["size"].get<std::uint64_t>();
+    chunk.sha256 = entry["sha256"].get<std::string>();
+    return true;
+}
 
 std::string chunk_url_path(const ManifestChunk& chunk) {
     // Plain lowercase hex, nothing to encode.
@@ -177,6 +184,10 @@ Manifest parse_manifest(const std::string& text) {
 
     if (!document.is_object()) {
         throw std::runtime_error("manifest is not a JSON object");
+    }
+    if (document.contains("format") && document["format"].is_number_integer() &&
+        document["format"] > kManifestFormat) {
+        throw NewerManifestFormat();
     }
     if (!document.contains("format") || document["format"] != kManifestFormat) {
         throw std::runtime_error("unsupported manifest format (this launcher understands format " +

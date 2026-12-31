@@ -3,6 +3,8 @@
 
     ./tools/e2e-test.py dist/igwlegacy-launcher
     ./tools/e2e-test.py dist/igwlegacy-launcher ~/retail  # with retail's files
+    # that a launcher updates itself to a newer one, and nothing else
+    ./tools/e2e-test.py dist/igwlegacy-launcher.exe --update-to <newer.exe> [--window]
 
 Publishes a small game with tools/manifest.py, using a small chunk size so
 that some files are published as a single chunk and others split into
@@ -25,13 +27,28 @@ That it accepts retail's own files and notices a single changed byte among
 them is only tested when the directory of a retail installation is given, as
 these files can't be part of this repository. It is only read. Use a release
 build for that: a debug build takes half a minute to hash them once.
+
+The launcher's update of itself is tested with a script in place of the newer
+launcher, which prints the right line for --version and otherwise records its
+arguments: what counts as newer, that a wrong or broken update leaves the
+launcher as it is and the game is synced nevertheless, and the errors that a
+newer launcher would solve. For a build without IGWL_SELF_UPDATE, it is tested
+that nothing of this happens.
+
+A script can't stand in for an .exe, so --update-to has a real launcher update
+itself to another one, built with -DIGWL_VERSION=999.0.0. This also runs on
+Windows, and with wine for an .exe on Linux. With --window, the launcher does it
+in its window instead of with --headless; run that with xvfb-run.
 """
 
+import argparse
 import functools
 import hashlib
 import http.server
+import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -49,9 +66,27 @@ CHUNK_SIZE = 1000 * 1000
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
     # Every path requested, to tell downloaded content from copied one.
     requests = []
+    # The same with the launcher that requested it, as its HTTP user agent.
+    agents = []
+    # A path of which only the first bytes are sent until `resume` is set.
+    stalled = None
+    resume = threading.Event()
 
     def do_GET(self):
         QuietHandler.requests.append(self.path)
+        QuietHandler.agents.append((self.path, self.headers.get("User-Agent")))
+        if self.path == QuietHandler.stalled:
+            content = Path(self.translate_path(self.path)).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content[:10])
+            QuietHandler.resume.wait(60)
+            try:
+                self.wfile.write(content[10:])
+            except OSError:
+                pass    # the launcher was killed meanwhile
+            return
         super().do_GET()
 
     def log_message(self, *args):
@@ -61,6 +96,366 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 def manifest_tool(*args):
     return subprocess.run([sys.executable, "-I", str(TOOLS / "manifest.py"), *args],
                           check=True, capture_output=True, text=True).stdout
+
+
+def load_manifest_tool():
+    """tools/manifest.py as a module, for its signing."""
+    spec = importlib.util.spec_from_file_location("manifest_tool", TOOLS / "manifest.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Publisher:
+    """A small published game on a local server, for the tests of the launcher's
+    update, which put launchers next to it."""
+
+    def __init__(self, root):
+        self.publish, self.game = root / "publish", root / "source"
+        self.game.mkdir(parents=True)
+        (self.game / "readme.txt").write_text("hello\n")
+        key = root / "signing.key"
+        self.public_key = manifest_tool("keygen", str(key)).strip().splitlines()[-1]
+        self.secret = bytes.fromhex(key.read_text().strip())
+        self.sign = load_manifest_tool().ed25519_sign
+        manifest_tool("build", str(self.game), str(self.publish), "--key", str(key))
+        self.server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), functools.partial(QuietHandler, directory=str(self.publish)))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}/"
+
+    def write_signed(self, name, data):
+        (self.publish / name).write_bytes(data)
+        (self.publish / f"{name}.sig").write_text(self.sign(self.secret, data).hex() + "\n")
+
+    def offer(self, version, platform, content, changes=None):
+        """Publishes `content` as the launcher of that version. `changes` has
+        other values for keys of launcher.json. Returns the path of its chunk on the server."""
+        digest = hashlib.sha256(content).hexdigest()
+        (self.publish / "chunks" / digest).write_bytes(content)
+        document = {"launcher_format": 1, "version": version,
+                    "files": {platform: {"sha256": digest, "size": len(content)}}, **(changes or {})}
+        self.write_signed("launcher.json", json.dumps(document).encode())
+        return f"/chunks/{digest}"
+
+
+def launcher_version(command):
+    """The version and platform that a launcher prints."""
+    output = subprocess.run([*command, "--version"], check=True, capture_output=True, text=True,
+                            timeout=60).stdout
+    return re.fullmatch(r"igwlegacy-launcher (\S+) \((\S+)\)", output.strip()).groups()
+
+
+def test_self_update(launcher, work, check):
+    """The launcher's update of itself, with a script as the newer launcher."""
+    root = work / "self update"
+    server = Publisher(root)
+    own, platform = launcher_version([str(launcher)])
+    major, minor, patch = (int(number) for number in own.split("."))
+    # The higher one is lower when compared as text: 0.10.0 after 0.4.0.
+    higher = f"{major}.{10 ** len(str(minor))}.0"
+    lower = f"{major}.{minor}.{patch - 1}" if patch else (
+        f"{major}.{minor - 1}.99" if minor else f"{major - 1}.99.99")
+    updates = "does not update" not in subprocess.run(
+        [str(launcher), "--help"], check=True, capture_output=True, text=True).stdout
+
+    # Its own directory, so that it is clear what is left in there. Renamed by
+    # the browser, as a second download is.
+    home = root / "launcher"
+    home.mkdir()
+    installed = home / "igwlegacy-launcher (1)"
+    game = root / "game"
+    record = root / "record"
+    original = launcher.read_bytes()
+
+    def script(version=higher, says=None, then="exit 0"):
+        return (f"#!/bin/sh\nif [ \"$1\" = --version ]; then\n"
+                f"echo 'igwlegacy-launcher {says or version} ({platform})'\n{then}\nfi\n"
+                f"printf '%s\\n' \"$@\" > '{record}'\nexit 7\n").encode()
+
+    def run(*extra):
+        """Runs a fresh copy of the launcher without a game. Returns its exit
+        code and output; the script exits with 7."""
+        installed.unlink(missing_ok=True)
+        installed.write_bytes(original)
+        installed.chmod(0o750)
+        shutil.rmtree(game, ignore_errors=True)
+        game.mkdir()
+        record.unlink(missing_ok=True)
+        return run_again(*extra)
+
+    arguments = ["--headless", "--no-launch", "--dir", str(game), "--base-url", server.base_url,
+                 "--public-key", server.public_key]
+
+    def run_again(*extra):
+        QuietHandler.requests.clear()
+        result = subprocess.run([str(installed), *arguments, *extra], capture_output=True,
+                                text=True, timeout=120)
+        return result.returncode, result.stdout + result.stderr
+
+    def only_synced():
+        """Whether the launcher is as it was, with nothing next to it, and the
+        game was synced."""
+        return (installed.read_bytes() == original and list(home.iterdir()) == [installed]
+                and (game / "readme.txt").is_file() and not record.exists())
+
+    def not_updated(code, output, reason):
+        return (code == 0 and only_synced()
+                and re.search(f"Could not update the launcher: .*{reason}", output) is not None)
+
+    if not updates:
+        chunk = server.offer(higher, platform, script())
+        old = home / f"{installed.name}.old"
+        leftover = home / f"{installed.name}.123.new"
+        for file in (old, leftover):
+            file.write_text("not the launcher's\n")
+            os.utime(file, (0, 0))
+        for extra in ([], ["--no-self-update"], ["--after-update", lower]):
+            code, _ = run(*extra)
+            check(code == 0 and installed.read_bytes() == original and old.exists()
+                  and leftover.exists() and (game / "readme.txt").is_file()
+                  and not {"/launcher.json", chunk} & set(QuietHandler.requests),
+                  f"a build that doesn't update itself only syncs{' with ' if extra else ''}"
+                  f"{' '.join(extra[:1])}")
+        (server.publish / "manifest.json").unlink()
+        code, output = run()
+        check(code == 1 and "the way it was installed" in output and "github.com" not in output,
+              "a build that doesn't update itself has no download link in its errors")
+        server.server.shutdown()
+        return
+
+    code, output = run()
+    check(code == 0 and only_synced() and "Could not" not in output,
+          "without launcher.json on the server, only the game is synced")
+
+    chunk = server.offer(higher, platform, script(), {"unknown_key": {"a": 1}})
+    code, _ = run()
+    check(code == 7 and record.read_text().splitlines() == [*arguments, "--after-update", own]
+          and not (game / "readme.txt").exists(),
+          "a newer launcher is started with the same arguments and --after-update")
+    check(installed.read_bytes() == script() and installed.stat().st_mode & 0o7777 == 0o750
+          and list(home.iterdir()) == [installed],
+          "it replaces the old one under its name and with its permissions")
+
+    for version, what in ((own, "the same"), (lower, "a lower")):
+        chunk = server.offer(version, platform, script(version))
+        code, output = run()
+        check(code == 0 and only_synced() and chunk not in QuietHandler.requests
+              and "Could not" not in output, f"{what} version is no update")
+
+    chunk = server.offer(higher, platform, script())
+    code, output = run("--no-self-update")
+    check(code == 0 and only_synced() and "/launcher.json" not in QuietHandler.requests,
+          "--no-self-update only syncs")
+    for version in (own, higher, "nonsense"):
+        code, output = run("--after-update", version)
+        check(code == 0 and only_synced() and "/launcher.json" not in QuietHandler.requests
+              and "had no effect" in output, f"--after-update {version} doesn't update again")
+    code, output = run("--after-update", higher, "--after-update", lower)
+    check(code == 7 and f"Launcher updated from {lower} to {own}" in output
+          and record.read_text().splitlines()[-6:] == ["--after-update", higher, "--after-update",
+                                                       lower, "--after-update", own],
+          "a launcher that was just updated can update again, and the last --after-update counts")
+
+    signed = (server.publish / "launcher.json").read_bytes()
+    (server.publish / "launcher.json").write_bytes(signed + b"\n")
+    check(not_updated(*run(), "signature"), "a wrong signature is refused, and the game synced")
+    for name in ("", ".sig"):
+        shutil.copy(server.publish / f"manifest.json{name}", server.publish / f"launcher.json{name}")
+    check(not_updated(*run(), "not a list of launchers"),
+          "a manifest passed off as launcher.json is refused, and the game synced")
+
+    chunk = server.offer(higher, platform, script())
+    file = server.publish / chunk[1:]
+    file.write_bytes(b"x" + script()[1:])
+    check(not_updated(*run(), "does not match"), "a wrong checksum is refused, and the game synced")
+    file.write_bytes(script() + b"x")
+    check(not_updated(*run(), "more data"), "a larger file is refused, and the game synced")
+    file.unlink()
+    check(not_updated(*run(), "HTTP status 404"),
+          "a missing binary is only logged, and the game synced")
+
+    for changes, reason, what in (
+            ({"files": {}}, f"no launcher for {platform}", "no launcher for the platform"),
+            ({"files": {platform: {"size": 0}}}, "malformed", "a malformed entry"),
+            ({"version": "1.0"}, "no valid version", "a malformed version"),
+            ({"launcher_format": 2}, "not a list", "another format")):
+        server.offer(higher, platform, script(), changes)
+        check(not_updated(*run(), reason), f"{what} is only logged, and the game synced")
+
+    for content, reason, what in (
+            (script(then="exit 3"), "exited with code 3", "fails at --version"),
+            (script(says=lower), "says that it is", "has another version"),
+            (script(then="exec sleep 60"), "didn't exit in time", "never exits"),
+            (b"\x7fELF nonsense", "doesn't run here", "isn't a program")):
+        server.offer(higher, platform, content)
+        check(not_updated(*run(), reason), f"an update that {what} is refused, and the game synced")
+
+    server.offer(higher, platform, script())
+    if os.geteuid() == 0:
+        print("skip  a directory that isn't writable: root can write to all of them")
+    else:
+        run("--no-self-update")
+        home.chmod(0o555)
+        result = run_again()
+        home.chmod(0o755)
+        check(not_updated(*result, "could not create"),
+              "a directory that isn't writable is only logged, and the game synced")
+
+    # Killed in the middle of the download.
+    run("--no-self-update")
+    chunk = server.offer(higher, platform, script())
+    QuietHandler.stalled = chunk
+    process = subprocess.Popen([str(installed), *arguments], stdout=subprocess.DEVNULL)
+    leftover = home / f"{installed.name}.{process.pid}.new"
+    for _ in range(100):
+        if leftover.exists():
+            break
+        time.sleep(0.1)
+    existed = leftover.exists()
+    process.kill()
+    process.wait()
+    QuietHandler.stalled = None
+    QuietHandler.resume.set()
+    check(existed and installed.read_bytes() == original and run_again()[0] == 7,
+          "a launcher killed during the download still starts and updates")
+    others = home / f"{installed.name}.backup.new"
+    others.write_text("not the launcher's\n")
+    for file in (leftover, others):
+        os.utime(file, (0, 0))
+    run("--no-self-update")
+    kept = leftover.exists()
+    run_again()
+    check(kept and not leftover.exists() and others.exists(),
+          "old downloads of killed launchers are deleted, and nothing else")
+    others.unlink()
+
+    # A second launcher that was open replaces the file while this one, which
+    # is still the old version, asks for launcher.json.
+    run("--no-self-update")
+    QuietHandler.requests.clear()
+    QuietHandler.resume.clear()
+    QuietHandler.stalled = "/launcher.json"
+    process = subprocess.Popen([str(installed), *arguments], stdout=subprocess.DEVNULL)
+    for _ in range(100):
+        if QuietHandler.requests:
+            break
+        time.sleep(0.1)
+    other = home / "other"
+    other.write_bytes(script())
+    other.chmod(0o750)
+    other.replace(installed)
+    QuietHandler.stalled = None
+    QuietHandler.resume.set()
+    check(process.wait(60) == 7 and chunk not in QuietHandler.requests,
+          "a launcher that another one updated meanwhile is only restarted")
+
+    # Runs with --version, but not after that.
+    server.offer(higher, platform, script(then='chmod -x "$0"; exit 0'))
+    code, output = run()
+    check(code == 0 and "Could not restart the launcher" in output
+          and (game / "readme.txt").is_file() and installed.read_bytes() != original,
+          "if the new launcher can't be started, the old one syncs the game")
+
+    # The game's manifest is one that this launcher can't use.
+    manifest = (server.publish / "manifest.json").read_bytes()
+    link = "https://github.com/igwlegacy/igwlegacy-launcher/releases/latest"
+    for prepare, reason, what in (
+            (lambda: server.write_signed("manifest.json", b'{"format": 3}'),
+             "has a format that this launcher doesn't know", "an unknown manifest format"),
+            (lambda: (server.publish / "manifest.json").unlink(),
+             "HTTP status 404", "no manifest")):
+        prepare()
+        server.offer(higher, platform, script())
+        check(run()[0] == 7, f"the launcher updates with {what} on the server")
+        server.offer(higher, platform, script(then="exit 3"))
+        code, output = run()
+        check(code == 1 and reason in output and link in output
+              and re.search("could not update itself: .*exited with code 3", output),
+              f"the error for {what} says where to get a launcher and why it didn't update")
+    server.write_signed("manifest.json", manifest)
+    for name in ("", ".sig"):
+        (server.publish / f"launcher.json{name}").replace(server.publish / f"manifest.json{name}")
+    code, output = run()
+    check(code == 1 and "unsupported manifest format" in output,
+          "a launcher.json passed off as the manifest is refused")
+    server.server.shutdown()
+
+
+def test_update_to(launcher, newer, window, work, check):
+    """A real launcher that updates itself to a real newer one, by the user agent
+    of who fetches the game's manifest."""
+    windows = launcher.suffix == ".exe"
+    wine = ["wine"] if windows and os.name != "nt" else []
+    server = Publisher(work / "update")
+    old_version, platform = launcher_version([*wine, str(launcher)])
+    new_version, new_platform = launcher_version([*wine, str(newer)])
+    check(new_platform == platform, f"{old_version} and {new_version} are both for {platform}")
+    server.offer(new_version, platform, newer.read_bytes())
+
+    # With characters that no ANSI code page has together.
+    home = work / "Spiel \u6f22\u5b57 \u00e4"
+    home.mkdir()
+    installed = home / f"igwl test (1){launcher.suffix}"
+    shutil.copy2(launcher, installed)
+    replaced = home / f"{installed.name}.old"
+    # --after-update makes the window start without a click, as if an even older
+    # launcher had been replaced by this one.
+    options = ["--no-launch", "--base-url", server.base_url, "--public-key", server.public_key,
+               *(["--after-update", "0.0.1"] if window else ["--headless"])]
+    command = [*wine, str(installed), *options]
+    QuietHandler.agents.clear()
+
+    def synced_by():
+        return [agent for path, agent in QuietHandler.agents if path == "/manifest.json"]
+
+    def finished():
+        return (home / "readme.txt").is_file() and bool(synced_by())
+
+    if window:
+        process = subprocess.Popen(command)
+        try:
+            for _ in range(600):
+                if finished():
+                    break
+                time.sleep(0.1)
+            # On Windows the new launcher is another process, and the old one ends.
+            check(process.wait(30) == 0 if windows else process.poll() is None,
+                  "the old process ended" if windows else "the process stayed the same")
+        finally:
+            process.kill()
+            process.wait()
+            if windows:
+                subprocess.run([*wine, "taskkill", "/F", "/IM", installed.name],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        output = result.stdout + result.stderr
+        check(result.returncode == 0, "the launcher exits with 0")
+        check(f"Launcher updated from {old_version} to {new_version}" in output,
+              "the output of the new launcher is passed on")
+        if result.returncode != 0:
+            print(output)
+    check(finished() and synced_by() == [f"igwlegacy-launcher/{new_version}"],
+          "the new launcher synced the game")
+    check(installed.read_bytes() == newer.read_bytes(), "the new launcher replaced the old one")
+
+    if window:
+        # Its window was killed, which leaves nothing to test after it.
+        server.server.shutdown()
+        return
+    # The replaced binary can't be deleted while the old process waits.
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    check(result.returncode == 0 and not replaced.exists()
+          and not list(home.glob("*.new")), "the next start leaves nothing of the update behind")
+
+    # If the new launcher can't do its work, the caller has to notice.
+    shutil.copy2(launcher, installed)
+    (server.publish / "manifest.json").unlink()
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    check(result.returncode == 1 and installed.read_bytes() == newer.read_bytes(),
+          "the exit code of the new launcher is passed on")
+    server.server.shutdown()
 
 
 def test_sign_launcher(work, check):
@@ -206,10 +601,18 @@ def test_check_retail(launcher, work, retail, check):
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        sys.exit(__doc__)
-    launcher = Path(sys.argv[1]).resolve()
-    retail = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else None
+    """Runs the checks and returns what failed."""
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("launcher", type=Path, help="the binary to test")
+    parser.add_argument("retail", type=Path, nargs="?", help="a retail installation")
+    parser.add_argument("--update-to", type=Path, metavar="LAUNCHER",
+                        help="only test that the launcher updates itself to this newer one")
+    parser.add_argument("--window", action="store_true",
+                        help="with --update-to: in the window instead of with --headless")
+    args = parser.parse_args()
+    launcher = args.launcher.resolve()
+    retail = args.retail.resolve() if args.retail else None
     work = Path(tempfile.mkdtemp(prefix="igwl-e2e-"))
     failures = []
 
@@ -219,6 +622,9 @@ def main():
             failures.append(what)
 
     try:
+        if args.update_to:
+            test_update_to(launcher, args.update_to.resolve(), args.window, work, check)
+            return failures
         publish = work / "publish"
         # The game as published, and the directory the launcher installs it to.
         files = work / "source"
@@ -455,15 +861,16 @@ def main():
 
         server.shutdown()
 
+        test_self_update(launcher, work, check)
         test_sign_launcher(work, check)
         test_check_retail(launcher, work, retail, check)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-
-    if failures:
-        sys.exit(f"{len(failures)} check(s) failed")
-    print("all checks passed")
+    return failures
 
 
 if __name__ == "__main__":
-    main()
+    failed = main()
+    if failed:
+        sys.exit(f"{len(failed)} check(s) failed")
+    print("all checks passed")

@@ -168,6 +168,10 @@ def build_one(target, config, jobs=None, clean=False):
         f"-DIGWL_TARGET={target}",
         f"-DCMAKE_BUILD_TYPE={config}",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        # Reset, should somebody have tried another value in this directory:
+        # CMake remembers it, and it would end up in the next dist.
+        "-DIGWL_SELF_UPDATE=ON",
+        "-DIGWL_VERSION=",
     ])
 
     build_command = ["cmake", "--build", output]
@@ -259,7 +263,8 @@ def command_run(args):
     # argparse.REMAINDER keeps the `--` that separates our flags from the
     # program's, which is not meant for the program itself.
     program_args = args.args[1:] if args.args[:1] == ["--"] else args.args
-    run([*command, *program_args])
+    # Without the option, the published launcher would replace an older build.
+    run([*command, "--no-self-update", *program_args])
 
 
 def command_dist(args):

@@ -40,6 +40,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace igwl {
 
@@ -438,6 +439,7 @@ public:
         : options_(options),
           context_(context),
           launch_(launch),
+          update_(context.update),
           logo_image_(nullptr),
           shown_(nullptr),
           cancel_(false),
@@ -465,6 +467,11 @@ public:
     int run() {
         shown_ = mini_window_;
         mini_window_->show();
+        if (!update_.updated_from.empty()) {
+            // Start was pressed in the launcher that this one replaced.
+            report_update(update_, *this);
+            start();
+        }
         Fl::run();
         return exit_code_;
     }
@@ -752,9 +759,13 @@ private:
     }
 
     void start() {
-        if (!apply_server_url()) {
-            return;
+        if (apply_server_url()) {
+            run_worker();
         }
+    }
+
+    // Updates the launcher and syncs, with the server URL in use.
+    void run_worker() {
         running_ = true;
         cancel_ = false;
         url_input_->deactivate();
@@ -770,7 +781,7 @@ private:
         set_progress(mini_progress_, 0.0);
 
         worker_ = std::thread([this]() {
-            result_ = run_sync(options_, *this, cancel_);
+            result_ = update_and_sync(options_, update_, *this, cancel_);
             // Hand the result over to the main thread; joining the thread
             // and touching the buttons happens there.
             Fl::awake(on_finished, this);
@@ -789,6 +800,13 @@ private:
             close();
             return;
         }
+
+#if IGWL_SELF_UPDATE
+        if (result_.restart) {
+            restart();
+            return;
+        }
+#endif
 
         if (result_.ok) {
             if (!launch_ || result_.launch.empty()) {
@@ -825,11 +843,41 @@ private:
         cancel_button_->activate();
     }
 
+#if IGWL_SELF_UPDATE
+    // Closes the window and starts the launcher that replaced this one. If
+    // that fails, this one syncs; the next start is the new launcher.
+    void restart() {
+        std::vector<std::string> arguments = {"--after-update", IGWL_VERSION};
+        if (!context_.base_url_override.empty() && options_.base_url != context_.base_url_override) {
+            // Changed in the window since. The last --base-url counts. Without
+            // one, the new launcher reads the changed address from the
+            // settings, or has a new default.
+            arguments.push_back("--base-url");
+            arguments.push_back(options_.base_url);
+        }
+        log("Restarting the launcher");
+        close();
+        // On Linux, the new launcher takes the place of this process, so
+        // nothing after this would get the window off the screen.
+        Fl::flush();
+        std::string error;
+        if (platform::restart(update_.launcher, context_.argv, arguments, false, exit_code_, error)) {
+            return;
+        }
+        log("Could not restart the launcher: " + error);
+        update_.enabled = false;
+        shown_->show();
+        run_worker();
+    }
+#endif
+
     // A copy: the server URL changes when the user edits it. The worker
     // thread only reads it while running, when the fields are locked.
     SyncOptions options_;
     const GuiContext context_;
     const bool launch_;
+    // Changed by the main thread only while the worker doesn't run.
+    SelfUpdateOptions update_;
 
     // Minimal view.
     Fl_Double_Window* mini_window_;

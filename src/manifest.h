@@ -36,8 +36,11 @@
 #ifndef IGWL_MANIFEST_H
 #define IGWL_MANIFEST_H
 
+#include <nlohmann/json_fwd.hpp>
+
 #include <cstdint>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -70,6 +73,17 @@ struct Manifest {
     // Platform key ("windows", "linux") -> path of the program to start.
     std::map<std::string, std::string> launch;
 };
+
+// Thrown by parse_manifest() for a format newer than the one this launcher
+// understands.
+class NewerManifestFormat : public std::runtime_error {
+public:
+    NewerManifestFormat() : std::runtime_error("manifest.json has a format that this launcher doesn't know") {}
+};
+
+// Reads the "size" and "sha256" of a chunk; false if either is missing or
+// malformed.
+bool parse_chunk(const nlohmann::json& entry, ManifestChunk& chunk);
 
 // Parses and validates manifest.json. Throws std::runtime_error describing
 // the first problem found; a manifest is either fully valid or rejected.

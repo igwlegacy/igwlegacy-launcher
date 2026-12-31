@@ -44,8 +44,8 @@ add_link_options("$<$<CONFIG:Release,MinSizeRel>:-s>")
 
 # --- Launcher configuration --------------------------------------------------
 #
-# Compiled into the binary. Change the defaults here (dev.py does not pass
-# any -D options) or override them on a plain cmake command line.
+# Compiled into the binary. Change the defaults here (dev.py passes no
+# others) or override them on a plain cmake command line.
 
 set(IGWL_BASE_URL "https://igwlegacy.com/latest/" CACHE STRING
     "Base URL the game files are synced from; manifest.json, manifest.json.sig \
@@ -67,6 +67,23 @@ if(IGWL_MANIFEST_PUBLIC_KEY STREQUAL "")
     # a launcher refuses to sync (it cannot verify anything) and says why.
     message(WARNING "IGWL_MANIFEST_PUBLIC_KEY is not set; the launcher will refuse "
                     "to sync. Run `tools/manifest.py keygen` and set it in CMakeLists.txt.")
+endif()
+
+option(IGWL_SELF_UPDATE
+    "Let the launcher replace itself with the newest one the server offers; \
+OFF for packages, which something else updates" ON)
+
+# The version comes from project() above, so it is part of the sources and
+# changes the output only when somebody changes it on purpose. The tests need
+# a launcher that is newer than any release, to update to.
+set(IGWL_VERSION "" CACHE STRING "Overrides the project's version, only for tests")
+set(_igwl_version "${PROJECT_VERSION}")
+if(NOT IGWL_VERSION STREQUAL "")
+    set(_igwl_version "${IGWL_VERSION}")
+endif()
+# Launchers compare the three numbers to find out which one is newer.
+if(NOT _igwl_version MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
+    message(FATAL_ERROR "The launcher's version must be three numbers like 0.5.0, not ${_igwl_version}")
 endif()
 
 configure_file(src/config.h.in "${CMAKE_BINARY_DIR}/generated/igwl_config.h" @ONLY)
@@ -108,6 +125,7 @@ add_executable(igwlegacy_launcher
     src/manifest.cpp
     src/platform.cpp
     src/retail.cpp
+    src/self_update.cpp
     src/settings.cpp
     src/sync.cpp
 )
@@ -129,10 +147,8 @@ set_target_properties(igwlegacy_launcher PROPERTIES
     SKIP_BUILD_RPATH ON
 )
 
-# The version comes from project() above, so it is part of the sources and
-# changes the output only when somebody changes it on purpose.
 target_compile_definitions(igwlegacy_launcher PRIVATE
-    IGWL_VERSION="${PROJECT_VERSION}"
+    IGWL_VERSION="${_igwl_version}"
 )
 
 # The generated sources (config header, embedded assets) and src/ for the

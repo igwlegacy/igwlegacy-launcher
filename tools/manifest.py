@@ -86,7 +86,7 @@ LAUNCHER_FILE = "launcher.json"
 LAUNCHER_FORMAT = 1
 
 # The launcher's platforms, as its --version prints them, with the names
-# `./dev.py dist` gives their binaries; see target_platform() in src/main.cpp
+# `./dev.py dist` gives their binaries; see target_platform() in src/platform.cpp
 # and dist_name() in dev.py.
 LAUNCHER_BINARIES = {
     "linux-x86": "igwlegacy-launcher-32bit",

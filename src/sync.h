@@ -36,6 +36,9 @@ struct SyncOptions {
     // The running launcher and its config file: never overwritten or
     // deleted, even if the manifest lists them.
     std::vector<fs::path> protected_files;
+    // Why the launcher could not update itself before the sync, if it tried:
+    // for the errors that a newer launcher would solve.
+    std::string update_error;
 };
 
 // Receives progress from the sync. Called on the sync's own thread.
@@ -58,6 +61,9 @@ struct SyncResult {
     bool cancelled;
     std::string error;    // set if !ok && !cancelled
     fs::path launch;      // program to start, empty if the manifest has none
+    // Only from update_and_sync() (self_update.h): the launcher was replaced
+    // by a newer one, which has to be started to sync.
+    bool restart = false;
 };
 
 // Runs the whole sync; blocks until done, failed or cancelled. Setting

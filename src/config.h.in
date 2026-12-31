@@ -9,4 +9,10 @@
 // Hex encoded Ed25519 public key; empty if the build has none configured.
 #define IGWL_MANIFEST_PUBLIC_KEY "@IGWL_MANIFEST_PUBLIC_KEY@"
 
+// Whether the launcher updates itself (1) or something else does (0).
+#cmakedefine01 IGWL_SELF_UPDATE
+
+// Where players get the launcher when it can't update itself.
+#define IGWL_DOWNLOAD_URL "https://github.com/igwlegacy/igwlegacy-launcher/releases/latest"
+
 #endif

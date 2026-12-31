@@ -68,6 +68,26 @@ The game directory defaults to the directory the launcher binary is in.
 Every network or verification failure stops the sync with a message and
 leaves the installed files as they were.
 
+### How the launcher updates itself
+
+Before all that, the launcher looks for a newer version of itself: the server
+can also have a signed `launcher.json`, which names the newest launcher's
+version and its binary for each platform. If the version is higher, the launcher
+
+1. downloads the binary next to itself, as `<launcher>.<pid>.new`, and checks
+   its size and SHA-256;
+2. runs it with `--version`, to see whether it works here;
+3. puts it in its own place, under the name it has. Windows can't overwrite a
+   running program, so there the old one is renamed to `<launcher>.old`, which
+   the new one deletes later;
+4. restarts as the new launcher, which goes on with the sync.
+
+If any of this fails, the launcher logs why and syncs the game as it is. A server
+without a `launcher.json` offers no launcher, and only the game is synced.
+[docs/proposal-self-update.md](docs/proposal-self-update.md) has the reasons
+behind the details, and what later launchers must not change so that older ones
+can still update to them.
+
 TLS is handled by Schannel and the Windows certificate store on Windows,
 and by a vendored mbedTLS on Linux, which uses the distribution's CA bundle
 (found at runtime, or set with `SSL_CERT_FILE`). The signature is what makes
@@ -106,13 +126,19 @@ regenerate it is in `src/icon.rc`.
 
 ```
 igwlegacy-launcher [--headless] [--no-launch] [--dir PATH]
-                   [--base-url URL] [--public-key HEX] [--version] [--help]
+                   [--base-url URL] [--public-key HEX] [--no-self-update]
+                   [--after-update VERSION] [--version] [--help]
 igwlegacy-launcher --check-retail PATH
 ```
 
 `--headless` syncs without a window and prints progress, `--no-launch`
 skips starting the game. `--base-url` and `--public-key` override the
 configured values for one run, which is mostly useful for testing.
+
+`--no-self-update` keeps the launcher from updating itself for one run.
+`./dev.py run` passes it, so that the published launcher doesn't replace the
+build. `--after-update` is what the launcher restarts itself with: it starts
+at once, without waiting for Start.
 
 `--check-retail` checks retail's 20 `.pk3` files in the `base/` of the game
 installed in `PATH` against the SHA-256 checksums of
@@ -124,15 +150,17 @@ in igwlegacy's `docs/checksums/`, and are compiled into the launcher.
 
 ### Configuration
 
-Two CMake cache variables in `CMakeLists.txt` are compiled into the binary:
+These CMake cache variables in `CMakeLists.txt` are compiled into the binary:
 
 | Variable                   | What it is                                           |
 | -------------------------- | ---------------------------------------------------- |
 | `IGWL_BASE_URL`            | Default base URL of the published game               |
 | `IGWL_MANIFEST_PUBLIC_KEY` | 64 hex digits, the Ed25519 public key                |
+| `IGWL_SELF_UPDATE`         | `OFF` for packages, which something else updates: the launcher then never replaces itself |
+| `IGWL_VERSION`             | Another version than that of `project()`, only for tests |
 
 A build without a public key still succeeds (with a configure warning), but
-the launcher then refuses to sync.
+the launcher then refuses to sync and doesn't update itself.
 
 The server can be changed in the window's "Server URL" field. When Start is
 pressed with a changed value, it is saved next to the launcher binary in
@@ -197,9 +225,8 @@ It writes the four binaries of `./dev.py dist` to `<publish>/chunks/` and their
 version, sizes and checksums to the signed `launcher.json`, after checking that
 each binary has that version and the right platform. `build` keeps them, and
 `verify` checks them too. igwlegacy's `./dev.py deploy` uses it to publish the
-launcher with the game. No launcher reads `launcher.json` yet:
-[docs/proposal-self-update.md](docs/proposal-self-update.md) says how it is to
-update itself with it.
+launcher with the game. Launchers from 0.5.0 on
+[update themselves](#how-the-launcher-updates-itself) with it.
 
 Files with the executable bit set below `<game>` are marked as executable
 in the manifest, and the launcher sets the bit on Linux. Paths that cannot
@@ -210,9 +237,9 @@ as `:` or `\`, names differing only in case) are rejected by the launcher.
 
 * No rollback protection: an attacker who controls the server can serve an
   older, validly signed manifest. Only content signed with the key installs.
-* The launcher does not update itself and must not be listed in the
-  manifest; the running binary and its config file are skipped if they
-  are.
+* The launcher must not be listed in the game's manifest; the running
+  binary and its config file are skipped if they are. Launchers up to 0.4.0
+  don't update themselves and have to be replaced by hand.
 * A changed file is downloaded completely (all of its chunks, if split);
   there is no delta transfer. Only content identical to a whole local file
   is copied instead; chunks shared by otherwise different files are
@@ -234,7 +261,21 @@ executable bit, rerun, repair, copying identical and moved files instead of
 downloading them again, a file growing beyond the chunk size, removal
 of dropped files, launch, the server URL from the config file, and refusal
 of tampered manifests and chunks. It also tests `sign-launcher` with made-up
-binaries. CI runs it on the linux-64 release binary.
+binaries, and the launcher's update of itself with a script as the newer
+launcher. CI runs it on the linux-64 release binary and on a build with
+`IGWL_SELF_UPDATE=OFF`, for which it tests that there is no update.
+
+```sh
+./tools/e2e-test.py <launcher> --update-to <newer launcher> [--window]
+```
+
+has a real launcher update itself to another one, which is built in a directory
+of its own with `-DIGWL_VERSION=999.0.0` (see
+[Using CMake directly](#using-cmake-directly)). It also runs on Windows, and for
+an `.exe` on Linux with wine, where `TMPDIR` must not be on a tmpfs. With
+`--window`, the launcher does it in its window; use `xvfb-run` for that. CI does
+this for `linux-64` on Linux and for both Windows platforms on Windows, also with
+the last published launcher from 0.5.0 on.
 
 It also tests `--check-retail`, with files of the right names and wrong
 contents. Only with `<retail>`, the directory of a retail installation, does
@@ -370,9 +411,10 @@ uncommitted changes, so it can be run before committing.
 
 CI runs `./dev.py repro -t <platform>` for every platform on a runner of its
 own, in parallel. A single-platform `dist` writes a `SHA256SUMS` with just
-that platform's line, so a final job concatenates and sorts the four into
-the same `dist/` a full local `./dev.py dist` gives, uploads it and, when
-started with `publish-release`, publishes it as the GitHub release.
+that platform's line, so a final job, which waits for all tests, concatenates
+and sorts the four into the same `dist/` a full local `./dev.py dist` gives,
+uploads it and, when started with `publish-release`, publishes it as the GitHub
+release.
 
 ## Using CMake directly
 
@@ -416,7 +458,7 @@ builds as well. curl is built without the alignment check, because wine's
 
 | Path                       | What it is                                               |
 | -------------------------- | -------------------------------------------------------- |
-| `src/`                     | The launcher: `gui`, `sync`, `download`, `manifest`, `settings`, `http`, `crypto`, `hash_file`, `retail`, `platform`, `assets.h` |
+| `src/`                     | The launcher: `gui`, `sync`, `download`, `manifest`, `settings`, `http`, `crypto`, `hash_file`, `retail`, `self_update`, `platform`, `assets.h` |
 | `vendor/`                  | The libraries, as git submodules                         |
 | `assets/logo_flat.png`     | The logo shown in the window, embedded at build time     |
 | `assets/logo.png`          | The square logo `assets/logo.ico` is generated from      |

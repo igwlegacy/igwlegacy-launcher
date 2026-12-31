@@ -4,9 +4,9 @@ Goal: players download the launcher once. From then on it replaces itself with
 the newest release when they press Start, before it syncs the game, and without
 asking.
 
-Status: proposed. Only [Publishing](#publishing) is implemented, in
-`tools/manifest.py` here and `tools/deploy.py` in igwlegacy. No launcher updates
-itself yet.
+Status: implemented, but no launcher with it is released yet. Of the
+[steps](#steps), releasing it (6) and what follows are left, and of the
+[checks](#checks) those by hand.
 
 ## Summary
 
@@ -79,6 +79,9 @@ Start, or `--headless`, begins with this:
    switch if it can't run here, such as with a library missing or a virus
    scanner in the way.
 6. Put it in place and restart, see below. Cancel works up to here.
+
+If the launcher's file is the new one already, as another launcher that was open
+at the same time was faster, only steps 5 and 6 are left, without the replacing.
 
 The launcher keeps the name and place it has, also if the browser saved it as
 `igwlegacy-launcher (1).exe`. So shortcuts go on working.
@@ -298,9 +301,9 @@ from 0.5.0 on becomes one by itself.
    `IGWL_SELF_UPDATE`, with its row in the README's table. `download_chunk()`
    moves out of `src/sync.cpp`, so that both use it. The CMake variable
    `IGWL_VERSION` overrides the version of `project()`, only for
-   [the checks](#checks).
-3. The window: the status and the restart.
-4. The CI jobs that update real launchers, on Linux and Windows.
+   [the checks](#checks). Implemented.
+3. The window: the status and the restart. Implemented.
+4. The CI jobs that update real launchers, on Linux and Windows. Implemented.
 5. igwlegacy's `tools/deploy.py`, which builds, signs and publishes the
    launcher. Implemented.
 6. Release it as 0.5.0, deploy it, and say on the website that players of older
@@ -363,8 +366,9 @@ the right line for `--version` and otherwise records its arguments:
   a missing binary and swapped platforms, and `verify` a changed binary
 
 A script can't stand in for an `.exe`, and players can't get a fix for a broken
-update through an update. So CI also updates real launchers, for `linux-64` on
-Linux and for `win-64` and `win-32` on a `windows-latest` runner:
+update through an update. So CI also updates real launchers with
+`tools/e2e-test.py --update-to`, for `linux-64` on Linux, there also in the
+window, and for `win-64` and `win-32` on a `windows-latest` runner:
 
 - It builds the current sources a second time as version 999.0.0, with
   `-DIGWL_VERSION=999.0.0`. The version is only raised right before a release,
