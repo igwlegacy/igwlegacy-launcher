@@ -16,10 +16,10 @@ namespace igwl {
 
 namespace {
 
-// Where the Steam version has the dedicated server, and where the game this
-// launcher installs has it. Both hold the same .pk3 files.
-const char kSteamServer[] = "dedicated server/";
-const char kLegacyServer[] = "server/";
+// The directory of the .pk3 files that igwlegacy uses, its dedicated server
+// too. Retail's server has copies of some in a directory of its own, which
+// nothing of ours reads.
+const char kGameDirectory[] = "base/";
 
 struct RetailFile {
     std::string path;  // relative to the installation, as the player has it
@@ -37,10 +37,10 @@ bool ends_with(const std::string& text, const std::string& suffix) {
            text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-// The .pk3 files of the embedded list, which is in sha256sum's format: 64 hex
-// digits, two spaces and the path. The list has every file of the Steam
-// version, but the others are either ours (the executables and modules), the
-// player's (config.cfg) or not needed.
+// The .pk3 files of the embedded list that are in base/. The list is in
+// sha256sum's format: 64 hex digits, two spaces and the path. It has every
+// file of the Steam version, but the others are either ours (the executables
+// and modules), the player's (config.cfg) or not needed.
 std::vector<RetailFile> listed_files() {
     std::istringstream list(std::string(
         reinterpret_cast<const char*>(assets::retail_sha256), assets::retail_sha256_size));
@@ -57,7 +57,9 @@ std::vector<RetailFile> listed_files() {
         file.sha256 = line.substr(0, 64);
         file.path = line.substr(66);
         file.size = 0;
-        files.push_back(file);
+        if (starts_with(file.path, kGameDirectory)) {
+            files.push_back(file);
+        }
     }
     if (files.empty()) {
         // Checking nothing must not count as everything being right.
@@ -78,8 +80,6 @@ RetailCheck check(const fs::path& directory, SyncObserver& observer,
                        " is not an installation of Iron Grip: Warlord: it has no directory base";
         return result;
     }
-    const bool legacy_server = !fs::is_directory(directory / fs::path(kSteamServer), error) &&
-                               fs::is_directory(directory / fs::path(kLegacyServer), error);
 
     std::vector<RetailFile> files = listed_files();
     std::vector<const RetailFile*> present;
@@ -87,9 +87,6 @@ RetailCheck check(const fs::path& directory, SyncObserver& observer,
     std::size_t missing = 0;
     std::size_t different = 0;
     for (RetailFile& file : files) {
-        if (legacy_server && starts_with(file.path, kSteamServer)) {
-            file.path = kLegacyServer + file.path.substr(sizeof kSteamServer - 1);
-        }
         file.local = directory / fs::path(file.path);
         if (!fs::is_regular_file(file.local, error)) {
             observer.log("Missing: " + file.path);

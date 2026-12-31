@@ -111,13 +111,12 @@ igwlegacy-launcher --check-retail PATH
 skips starting the game. `--base-url` and `--public-key` override the
 configured values for one run, which is mostly useful for testing.
 
-`--check-retail` checks the 27 `.pk3` files of the retail game installed in
-`PATH`, the directory that holds `base/`, against the SHA-256 checksums of
+`--check-retail` checks retail's 20 `.pk3` files in the `base/` of the game
+installed in `PATH` against the SHA-256 checksums of
 the Steam version and exits with 0 only if all of them are there and right.
 It names each file that is missing or different, changes nothing and needs
-no network. The dedicated server's files may be in `dedicated server/`, as
-in the Steam version, or in `server/`, as in the game the launcher installs.
-The checksums are `assets/igw-steam-31700-11348.sha256`, a copy of the file
+no network. The copies that retail's dedicated server has of some of them
+aren't checked, as igwlegacy's server uses those in `base/`. The checksums are `assets/igw-steam-31700-11348.sha256`, a copy of the file
 in igwlegacy's `docs/checksums/`, and are compiled into the launcher.
 
 ### Configuration

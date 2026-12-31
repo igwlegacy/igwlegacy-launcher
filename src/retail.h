@@ -16,13 +16,13 @@
 namespace igwl {
 
 struct RetailCheck {
-    bool ok;            // every .pk3 file is there and is retail's
+    bool ok;            // every .pk3 file of base/ is there and is retail's
     bool cancelled;
     std::string error;  // set if !ok && !cancelled
 };
 
-// Checks the .pk3 files of the game installed in `directory`, the one that
-// holds base/. Only reads them. The log names each file that is missing or
+// Checks the .pk3 files in the base/ of the game installed in `directory`.
+// Only reads them. The log names each file that is missing or
 // different, so that a player sees all of them at once; other files, such as
 // a mod's .pk3, are ignored. Blocks until done or cancelled, like run_sync().
 RetailCheck check_retail(const fs::path& directory, SyncObserver& observer,
