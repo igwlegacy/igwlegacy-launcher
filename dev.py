@@ -49,6 +49,15 @@ REQUIRED_TOOLS = ["cmake", "ninja", "zig"]
 # The commands that shell out to the toolchain; the rest only touch files.
 TOOLCHAIN_COMMANDS = {"build", "run", "dist", "repro"}
 
+# Variables that change what gets compiled without showing up in any file of
+# the checkout: CMake seeds its flags from the first group, and clang searches
+# the directories in the second. zig itself reads the last one.
+LEAKING_VARIABLES = [
+    "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS", "RCFLAGS",
+    "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "LIBRARY_PATH",
+    "ZIG_LIB_DIR",
+]
+
 # What `-t` stands for when it is given no value, which asks for the list of
 # platforms rather than naming one. argparse cannot offer `choices` and accept
 # a valueless flag at the same time, so the names are checked by hand instead.
@@ -94,6 +103,17 @@ def reexec_in_pixi():
     command = [pixi, "run", "--locked", "--manifest-path", str(ROOT / "pixi.toml"),
                "python", str(ROOT / "dev.py"), *sys.argv[1:]]
     sys.exit(subprocess.call(command))
+
+
+def clean_environment():
+    """Drops the variables that would leak into the binaries.
+
+    Many shells and packaging tools export CFLAGS and the like. This applies
+    to every build and not only to `dist`, since both share the build trees.
+    """
+    for name in LEAKING_VARIABLES:
+        if os.environ.pop(name, None) is not None:
+            print(f"dev.py: ignoring {name} from the environment", flush=True)
 
 
 def run(command, env=None, cwd=None):
@@ -164,14 +184,17 @@ def build_one(target, config, jobs=None, clean=False):
         "-S", ROOT,
         "-B", output,
         "-G", "Ninja",
+        # CMake remembers these from the first configure. Forgetting them makes
+        # it take the defaults from the sources again, so that neither an old
+        # default (such as the public key) nor a value somebody tried in this
+        # directory ends up in the next dist. Objects are only rebuilt if the
+        # values differ. Has to come before the -D options.
+        "-UIGWL_*",
+        "-UCMAKE_*_FLAGS*",
         f"-DCMAKE_TOOLCHAIN_FILE={TOOLCHAIN}",
         f"-DIGWL_TARGET={target}",
         f"-DCMAKE_BUILD_TYPE={config}",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
-        # Reset, should somebody have tried another value in this directory:
-        # CMake remembers it, and it would end up in the next dist.
-        "-DIGWL_SELF_UPDATE=ON",
-        "-DIGWL_VERSION=",
     ])
 
     build_command = ["cmake", "--build", output]
@@ -340,8 +363,10 @@ def command_repro(args):
     The second build runs from a copy of the sources at a different path, in
     a pixi environment of its own (so the zig installation path differs too),
     and with empty zig caches, so that zig's libc++, libc++abi and libc
-    startup code get recompiled from scratch instead of being reused. Anything
-    that leaks a path, a timestamp or cached state shows up as a mismatch.
+    startup code get recompiled from scratch instead of being reused. Its
+    environment also has compiler flags and a header that must be ignored.
+    Anything that leaks a path, a timestamp, cached state or one of those
+    variables shows up as a mismatch or a failed build.
     """
     command_dist(args)
 
@@ -358,6 +383,16 @@ def command_repro(args):
             del env[key]
         env["ZIG_GLOBAL_CACHE_DIR"] = str(scratch / "zig-global-cache")
         env["ZIG_LOCAL_CACHE_DIR"] = str(scratch / "zig-local-cache")
+
+        # What another machine's shell may export (see LEAKING_VARIABLES). The
+        # flags are harmless but change the bytes, and including the header
+        # fails the build.
+        planted = scratch / "planted-include"
+        planted.mkdir()
+        (planted / "string.h").write_text("#error a header from CPATH was used\n")
+        env["CPATH"] = str(planted)
+        env["CFLAGS"] = env["CXXFLAGS"] = "-fno-omit-frame-pointer"
+        env["LDFLAGS"] = "-Wl,--build-id=sha1"
 
         print(f"\n== independent build in {checkout} ==", flush=True)
         dist_command = [sys.executable, checkout / "dev.py", "dist"]
@@ -473,6 +508,7 @@ def main():
 
     if args.command in TOOLCHAIN_COMMANDS:
         reexec_in_pixi()
+        clean_environment()
 
     try:
         args.func(args)

@@ -402,6 +402,8 @@ machine. What makes that hold:
 | `__DATE__` / `__TIME__`      | `-Werror=date-time`                                       |
 | PE link timestamp            | zig's linker writes a content hash there instead          |
 | Stale install artifacts      | install and dist trees are recreated on every run         |
+| `CFLAGS`, `CPATH` and others | `dev.py` drops them from the environment                  |
+| Values in CMake's cache      | `dev.py` resets the configuration and the compiler flags on every run |
 
 The zig version check lives in `cmake/ZigToolchain.cmake`: configuring with
 any zig other than the one in `targets.json` fails, unless
@@ -424,7 +426,8 @@ reproducible from the same path.
 runs `dist`, then builds everything a second time from a copy of the sources
 at a different path, with a pixi environment of its own and empty zig caches,
 so zig's libc++, libc++abi and libc startup code are compiled from scratch
-rather than reused. It fails if any artifact differs and keeps both trees
+rather than reused. That build also gets compiler flags and a broken header
+through its environment, which have to be ignored. It fails if any artifact differs and keeps both trees
 around for inspection (e.g. with `diffoscope`). The copy includes
 uncommitted changes, so it can be run before committing.
 
