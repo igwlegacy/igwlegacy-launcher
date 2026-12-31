@@ -121,14 +121,37 @@ jobs:
           fi
           sha256sum --strict -c SHA256SUMS
 
+      # A launcher that is newer than any release, for the published one to
+      # update itself to. In a build directory of its own, as CMake remembers
+      # the version. Never published.
+      - name: Build the launcher to update to
+        if: matrix.platform != 'linux-32'
+        run: |
+          pixi run --locked cmake -S . -B build/update-to -G Ninja \
+            --toolchain cmake/ZigToolchain.cmake \
+            -DIGWL_TARGET=${{ matrix.platform }} -DCMAKE_BUILD_TYPE=Release \
+            -DIGWL_VERSION=999.0.0
+          pixi run --locked cmake --build build/update-to
+
+      # As a Linux distribution would build it. Never published either.
+      - name: Build a launcher that does not update itself
+        if: matrix.platform == 'linux-64'
+        run: |
+          pixi run --locked cmake -S . -B build/no-self-update -G Ninja \
+            --toolchain cmake/ZigToolchain.cmake \
+            -DIGWL_TARGET=linux-64 -DCMAKE_BUILD_TYPE=Release \
+            -DIGWL_SELF_UPDATE=OFF
+          pixi run --locked cmake --build build/no-self-update
+
       # The binary links the system's X11 libraries even when it never opens
       # a window; make sure they are there instead of relying on the image.
+      # xvfb is for the test that does open one.
       - name: Install runtime libraries
         if: matrix.platform == 'linux-64'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libx11-6 libxrender1 libxft2 libfontconfig1
+            libx11-6 libxrender1 libxft2 libfontconfig1 xvfb
 
       # The host binary is the only one runnable on the runner without extra
       # multilib packages or wine; a quick run catches a broken link step.
@@ -143,6 +166,45 @@ jobs:
         if: matrix.platform == 'linux-64'
         run: python3 -I tools/e2e-test.py dist/igwlegacy-launcher
 
+      - name: End-to-end test the launcher that does not update itself
+        if: matrix.platform == 'linux-64'
+        run: python3 -I tools/e2e-test.py build/no-self-update/bin/igwlegacy-launcher
+
+      # Players can't get a fix for a broken update through an update, so it is
+      # tested with real launchers, too.
+      - name: Update linux-64 binary
+        if: matrix.platform == 'linux-64'
+        run: |
+          python3 -I tools/e2e-test.py dist/igwlegacy-launcher \
+            --update-to build/update-to/bin/igwlegacy-launcher
+          xvfb-run -a python3 -I tools/e2e-test.py dist/igwlegacy-launcher \
+            --update-to build/update-to/bin/igwlegacy-launcher --window
+
+      # The one that players have.
+      - name: Update the last published linux-64 binary
+        if: matrix.platform == 'linux-64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          if [ "$(printf '%s\n' v0.5.0 "$tag" | sort -V | head -n 1)" != v0.5.0 ]; then
+            echo "$tag does not update itself yet, nothing to test"
+            exit 0
+          fi
+          gh release download "$tag" --pattern igwlegacy-launcher --dir published
+          chmod +x published/igwlegacy-launcher
+          python3 -I tools/e2e-test.py published/igwlegacy-launcher \
+            --update-to build/update-to/bin/igwlegacy-launcher
+
+      # Only for `update-windows`.
+      - uses: actions/upload-artifact@v7
+        if: startsWith(matrix.platform, 'win-')
+        with:
+          name: update-to-${{ matrix.platform }}-${{ github.sha }}
+          path: build/update-to/bin/igwlegacy-launcher.exe
+          if-no-files-found: error
+          retention-days: 1
+
       # Only an intermediate for `dist`, which uploads the combined artifact.
       - uses: actions/upload-artifact@v7
         with:
@@ -153,12 +215,63 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Replacing a running .exe only shows on Windows whether it works.
+  update-windows:
+    needs: build
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - platform: win-64
+            file: igwlegacy-launcher.exe
+          - platform: win-32
+            file: igwlegacy-launcher-32bit.exe
+    name: update (${{ matrix.platform }})
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Only for tools/, so without the submodules.
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ matrix.platform }}-${{ github.sha }}
+          path: dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: update-to-${{ matrix.platform }}-${{ github.sha }}
+          path: update-to
+
+      - name: Update the binary
+        env:
+          FILE: ${{ matrix.file }}
+        run: |
+          python -I -X utf8 tools/e2e-test.py "dist/$FILE" \
+            --update-to update-to/igwlegacy-launcher.exe
+
+      # The one that players have.
+      - name: Update the last published binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ matrix.file }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          if [ "$(printf '%s\n' v0.5.0 "$tag" | sort -V | head -n 1)" != v0.5.0 ]; then
+            echo "$tag does not update itself yet, nothing to test"
+            exit 0
+          fi
+          gh release download "$tag" --pattern "$FILE" --dir published
+          python -I -X utf8 tools/e2e-test.py "published/$FILE" \
+            --update-to update-to/igwlegacy-launcher.exe
+
   # Combines the per-platform builds into the dist/ a local `./dev.py dist`
   # writes, uploads it and, if asked to, publishes it as the release. Only
-  # runs once every platform built and passed, so nothing gets published
+  # runs once every platform built and passed, updating included, so nothing gets published
   # from a partial set.
   dist:
-    needs: [version, build]
+    needs: [version, build, update-windows]
     runs-on: ubuntu-latest
     permissions:
       # Only needed to create the release.
