@@ -63,6 +63,12 @@ TOOLS = Path(__file__).resolve().parent
 CHUNK_SIZE = 1000 * 1000
 
 
+def corrupted(content):
+    """`content` with its first byte changed, whatever that is: the test files are
+    random, so a fixed byte in its place would be the same one now and then."""
+    return bytes([content[0] ^ 1]) + content[1:]
+
+
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
     # Every path requested, to tell downloaded content from copied one.
     requests = []
@@ -267,7 +273,7 @@ def test_self_update(launcher, work, check):
 
     chunk = server.offer(higher, platform, script())
     file = server.publish / chunk[1:]
-    file.write_bytes(b"x" + script()[1:])
+    file.write_bytes(corrupted(script()))
     check(not_updated(*run(), "does not match"), "a wrong checksum is refused, and the game synced")
     file.write_bytes(script() + b"x")
     check(not_updated(*run(), "more data"), "a larger file is refused, and the game synced")
@@ -526,7 +532,7 @@ def test_sign_launcher(work, check):
     (publish / "launcher.json").write_bytes(signed)
     chunk = publish / "chunks" / document["files"]["linux-x86"]["sha256"]
     content = chunk.read_bytes()
-    chunk.write_bytes(b"x" + content[1:])
+    chunk.write_bytes(corrupted(content))
     corrupt = verify()[0]
     chunk.unlink()
     missing = verify()[0]
@@ -848,7 +854,7 @@ def main():
 
         chunk = entry("data/even.bin")["chunks"][1]["sha256"]
         chunk_path = chunk_file(chunk)
-        chunk_path.write_bytes(b"\0" + chunk_path.read_bytes()[1:])
+        chunk_path.write_bytes(corrupted(chunk_path.read_bytes()))
         (game / "data" / "even.bin").unlink()
         code, output = run("--no-launch")
         check(code != 0 and "chunk 2/2 of data/even.bin" in output
