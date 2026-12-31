@@ -4,7 +4,9 @@ Goal: players download the launcher once. From then on it replaces itself with
 the newest release when they press Start, before it syncs the game, and without
 asking.
 
-Status: proposed. Nothing of it is implemented.
+Status: proposed. Only [Publishing](#publishing) is implemented, in
+`tools/manifest.py` here and `tools/deploy.py` in igwlegacy. No launcher updates
+itself yet.
 
 ## Summary
 
@@ -196,7 +198,7 @@ launcher run as root would replace the package manager's file.
 together with the game. The key stays on our machine, where `deploy` already
 signs the game with it, and doesn't go to GitHub. So a release is:
 
-1. Raise the version and let CI publish the GitHub release, as today.
+1. Raise the version and let CI publish the GitHub release.
 2. Run `./dev.py deploy` in igwlegacy, with the launcher's checkout at the
    release's commit.
 
@@ -209,6 +211,7 @@ with that of the `launcher.json` online:
 | higher, and released on GitHub | builds, compares, signs and publishes it |
 | higher, but not released yet | keeps the launcher that is online, and says so |
 | the same or lower | keeps the launcher that is online |
+| below 0.5.0, with none online | publishes none, as these can't update themselves |
 
 So work on the launcher doesn't get in the way of deploying the game, and one
 version is always the same bytes for all players.
@@ -223,13 +226,13 @@ version is always the same bytes for all players.
   and published again as it is. The signature and the checksums are checked, so
   the server needn't be trusted.
 - If there is no `launcher.json` online, as before the first time, any version
-  counts as higher. If it can't be fetched for another reason than "HTTP status
-  404", `deploy` stops, so that it can't take the launcher offline by mistake.
-  It also stops if it can't ask GitHub for the release.
+  from 0.5.0 on counts as higher. If it can't be fetched for another reason than
+  "HTTP status 404", `deploy` stops, so that it can't take the launcher offline
+  by mistake. It also stops if it can't ask GitHub for the release.
 - `deploy` always publishes the game as well, as it is in igwlegacy's checkout.
   There is no command for the launcher alone.
 
-The comparison was tried with 0.4.0: `linux-64` and `win-32`, built locally from
+The comparison was tried with 0.4.0: all four binaries, built locally from
 f6ebcf9, are the same as the published ones.
 
 `deploy` uses `tools/manifest.py` for this, as for the game:
@@ -240,7 +243,9 @@ f6ebcf9, are the same as the published ones.
   and its own platform in it. Both are plain text in the binaries, so it doesn't
   have to run them.
 - `verify` also checks a `launcher.json` in the directory, with its signature
-  and its chunks. `deploy` runs it before each upload.
+  and its chunks. `deploy` runs it before each upload, with the public key from
+  the checkout's `CMakeLists.txt`. So it also notices a signing key that the
+  launchers don't know.
 - `build` deletes chunks that the manifest doesn't use. It has to keep those of
   a `launcher.json` in the same directory.
 
@@ -287,6 +292,7 @@ from 0.5.0 on becomes one by itself.
 ## Steps
 
 1. `manifest.py`: `sign-launcher`, and the changes to `build` and `verify`.
+   Implemented.
 2. The launcher: the check, the download and the replacement in a new
    `src/self_update.cpp`, the restart in `src/platform.cpp`, the two options and
    `IGWL_SELF_UPDATE`, with its row in the README's table. `download_chunk()`
@@ -296,8 +302,7 @@ from 0.5.0 on becomes one by itself.
 3. The window: the status and the restart.
 4. The CI jobs that update real launchers, on Linux and Windows.
 5. igwlegacy's `tools/deploy.py`, which builds, signs and publishes the
-   launcher. Until 0.5.0 is released, it needs `--keep-launcher`: the checkout
-   still has version 0.4.0, but other sources than that release.
+   launcher. Implemented.
 6. Release it as 0.5.0, deploy it, and say on the website that players of older
    launchers have to download it once.
 7. Release 0.5.1 soon after, even without other changes. It is the first real

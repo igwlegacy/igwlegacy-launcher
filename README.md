@@ -183,6 +183,21 @@ launchers syncing meanwhile. If unused chunks are deleted on the server
 only after the new manifest is up, even launchers still working from the
 previous manifest finish their sync.
 
+`sign-launcher` adds the launcher itself to `<publish>`:
+
+```sh
+./tools/manifest.py sign-launcher <publish> --binaries dist --version 0.5.0 \
+    --key ~/igwlegacy-signing.key
+```
+
+It writes the four binaries of `./dev.py dist` to `<publish>/chunks/` and their
+version, sizes and checksums to the signed `launcher.json`, after checking that
+each binary has that version and the right platform. `build` keeps them, and
+`verify` checks them too. igwlegacy's `./dev.py deploy` uses it to publish the
+launcher with the game. No launcher reads `launcher.json` yet:
+[docs/proposal-self-update.md](docs/proposal-self-update.md) says how it is to
+update itself with it.
+
 Files with the executable bit set below `<game>` are marked as executable
 in the manifest, and the launcher sets the bit on Linux. Paths that cannot
 exist on both Windows and Linux (reserved names like `CON`, characters such
@@ -215,7 +230,8 @@ headless against it: download and reassembly, modification times and the
 executable bit, rerun, repair, copying identical and moved files instead of
 downloading them again, a file growing beyond the chunk size, removal
 of dropped files, launch, the server URL from the config file, and refusal
-of tampered manifests and chunks. CI runs it on the linux-64 release binary.
+of tampered manifests and chunks. It also tests `sign-launcher` with made-up
+binaries. CI runs it on the linux-64 release binary.
 
 It also tests `--check-retail`, with files of the right names and wrong
 contents. Only with `<retail>`, the directory of a retail installation, does

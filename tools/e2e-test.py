@@ -17,6 +17,9 @@ saved in igwlegacy-launcher-config.json next to the binary, and refusal of a
 tampered manifest, a wrong key, and a chunk on the server that does not
 match its hash.
 
+manifest.py's sign-launcher is tested with made-up binaries: a signed launcher
+stays in the publish directory across builds, and wrong binaries are refused.
+
 --check-retail is tested with files of the right names and wrong contents.
 That it accepts retail's own files and notices a single changed byte among
 them is only tested when the directory of a retail installation is given, as
@@ -58,6 +61,88 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 def manifest_tool(*args):
     return subprocess.run([sys.executable, "-I", str(TOOLS / "manifest.py"), *args],
                           check=True, capture_output=True, text=True).stdout
+
+
+def test_sign_launcher(work, check):
+    """manifest.py's side of publishing the launcher, with made-up binaries that
+    only hold the strings that sign-launcher looks for."""
+    names = {"linux-x86": "igwlegacy-launcher-32bit", "linux-x86_64": "igwlegacy-launcher",
+             "windows-x86": "igwlegacy-launcher-32bit.exe",
+             "windows-x86_64": "igwlegacy-launcher.exe"}
+    root = work / "sign launcher"
+    publish, game, binaries = root / "publish", root / "game", root / "binaries"
+    for directory in (game, binaries):
+        directory.mkdir(parents=True)
+    (game / "readme.txt").write_text("hello\n")
+    key = root / "signing.key"
+    public_key = manifest_tool("keygen", str(key)).strip().splitlines()[-1]
+
+    def write(platform, content_platform, version="0.10.0"):
+        (binaries / names[platform]).write_bytes(
+            os.urandom(1000) + f"\0igwlegacy-launcher/{version}\0{content_platform}\0".encode())
+
+    def tool(*args):
+        """Whether manifest.py succeeds, and what it prints."""
+        result = subprocess.run([sys.executable, "-I", str(TOOLS / "manifest.py"), *args],
+                                capture_output=True, text=True)
+        return result.returncode == 0, result.stdout + result.stderr
+
+    def sign(version="0.10.0"):
+        return tool("sign-launcher", str(publish), "--binaries", str(binaries),
+                    "--version", version, "--key", str(key))
+
+    def verify():
+        return tool("verify", str(publish), "--public-key", public_key)
+
+    def build():
+        return tool("build", str(game), str(publish), "--key", str(key))
+
+    for platform in names:
+        write(platform, platform)
+    check(build()[0] and verify()[0], "a publish directory needs no launcher")
+
+    refused = [sign("0.1.0"), sign("0.10"), sign("0.10.00")]
+    write("windows-x86", "windows-x86_64")
+    refused.append(sign())
+    (binaries / names["windows-x86"]).unlink()
+    refused.append(sign())
+    check(not any(ok for ok, _ in refused) and not (publish / "launcher.json").exists(),
+          "sign-launcher refuses a wrong or malformed version, a swapped platform and a "
+          "missing binary, and writes nothing")
+
+    write("windows-x86", "windows-x86")
+    ok, _ = sign()
+    document = json.loads((publish / "launcher.json").read_text()) if ok else {}
+    check(ok and document["version"] == "0.10.0" and document["launcher_format"] == 1
+          and "format" not in document and all(
+              (publish / "chunks" / document["files"][platform]["sha256"]).read_bytes()
+              == (binaries / name).read_bytes() for platform, name in names.items()),
+          "sign-launcher publishes the four binaries as chunks")
+
+    # The game changes, so that build has a chunk of its own to remove.
+    (game / "readme.txt").write_text("changed\n")
+    check(build()[0] and len(list((publish / "chunks").iterdir())) == 5
+          and "with launcher 0.10.0" in verify()[1],
+          "build keeps the launcher's chunks and only removes its own")
+
+    signed = (publish / "launcher.json").read_bytes()
+    (publish / "launcher.json").write_bytes(signed.replace(b"0.10.0", b"0.11.0"))
+    tampered = verify()[0]
+    (publish / "launcher.json").write_bytes(signed)
+    chunk = publish / "chunks" / document["files"]["linux-x86"]["sha256"]
+    content = chunk.read_bytes()
+    chunk.write_bytes(b"x" + content[1:])
+    corrupt = verify()[0]
+    chunk.unlink()
+    missing = verify()[0]
+    chunk.write_bytes(content)
+    # Validly signed, but the other kind of file.
+    for name in ("", ".sig"):
+        shutil.copy(publish / f"manifest.json{name}", publish / f"launcher.json{name}")
+    swapped = verify()[0]
+    check(not (tampered or corrupt or missing or swapped),
+          "verify notices a tampered launcher.json, a changed or missing binary and a "
+          "manifest passed off as launcher.json")
 
 
 def test_check_retail(launcher, work, retail, check):
@@ -370,6 +455,7 @@ def main():
 
         server.shutdown()
 
+        test_sign_launcher(work, check)
         test_check_retail(launcher, work, retail, check)
     finally:
         shutil.rmtree(work, ignore_errors=True)

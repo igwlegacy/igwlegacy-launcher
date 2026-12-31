@@ -11,6 +11,10 @@ Server layout, below the URL compiled into the launcher (IGWL_BASE_URL):
                           most --chunk-size bytes as a single chunk, larger
                           ones split into chunks of at most --chunk-size
                           bytes, which the launcher downloads and concatenates
+    launcher.json         optional: the newest launcher's version, and for each
+                          platform the size and SHA-256 of its binary, which is
+                          among the chunks, in one piece
+    launcher.json.sig     signature of launcher.json, with the same key
 
 The hosting provider limits files to 20 MB, hence the default --chunk-size.
 Chunks are plain byte ranges of the files, not compressed (game data usually
@@ -31,6 +35,10 @@ Typical use:
     # then upload <publish> to the web server: chunks/ first, then
     # manifest.json and manifest.json.sig
 
+    # to offer a launcher with the game: add its four release binaries
+    ./tools/manifest.py sign-launcher <publish> --binaries dist \\
+        --version 0.5.0 --key ~/igwlegacy-signing.key
+
     # optionally check a publish directory against a public key
     ./tools/manifest.py verify <publish> --public-key <hex>
 
@@ -43,6 +51,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -66,6 +75,25 @@ MAX_MTIME = 1 << 33
 # Directory below the publish directory (and the base URL) holding the
 # chunks; must match chunk_url_path() in src/manifest.cpp.
 CHUNK_DIRECTORY = "chunks"
+
+# Names the newest launcher, next to manifest.json.
+LAUNCHER_FILE = "launcher.json"
+
+# Format of launcher.json. Every launcher that updates itself has to be able to
+# read it, however old it is, so keys may be added but never changed. The key
+# isn't called "format" like the manifest's, so that neither signed file can be
+# passed off as the other.
+LAUNCHER_FORMAT = 1
+
+# The launcher's platforms, as its --version prints them, with the names
+# `./dev.py dist` gives their binaries; see target_platform() in src/main.cpp
+# and dist_name() in dev.py.
+LAUNCHER_BINARIES = {
+    "linux-x86": "igwlegacy-launcher-32bit",
+    "linux-x86_64": "igwlegacy-launcher",
+    "windows-x86": "igwlegacy-launcher-32bit.exe",
+    "windows-x86_64": "igwlegacy-launcher.exe",
+}
 
 # --- Ed25519, after the reference implementation in RFC 8032, section 6 -------
 
@@ -336,6 +364,36 @@ def _remove_unreferenced(publish, referenced):
     return removed
 
 
+def _launcher_chunks(publish):
+    """The SHA-256 of each binary that a launcher.json in `publish` lists."""
+    path = publish / LAUNCHER_FILE
+    if not path.is_file():
+        return set()
+    try:
+        return {entry["sha256"] for entry in json.loads(path.read_bytes())["files"].values()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        sys.exit(f"manifest.py: {path} is malformed")
+
+
+def _check_launcher_binary(path, data, platform, version):
+    """Exits unless `data` is the launcher of that version for that platform.
+
+    Both are plain, NUL terminated strings in the binary, so that it needn't be
+    run, which this machine can't do for every platform. The version is that of
+    the HTTP user agent (src/http.cpp).
+    """
+    if f"igwlegacy-launcher/{version}\0".encode() not in data:
+        sys.exit(f"manifest.py: {path} is not launcher {version}")
+    # The terminator tells "windows-x86" from the start of "windows-x86_64".
+    found = [name for name in LAUNCHER_BINARIES if f"{name}\0".encode() in data]
+    if found != [platform]:
+        sys.exit(f"manifest.py: {path} is not for {platform}, but for "
+                 f"{', '.join(found) or 'no known platform'}")
+    if len(data) > DEFAULT_CHUNK_SIZE:
+        sys.exit(f"manifest.py: {path} is larger than {DEFAULT_CHUNK_SIZE} bytes, and the "
+                 "launcher is never split")
+
+
 def command_keygen(args):
     target = Path(args.key_file)
     if target.exists():
@@ -377,7 +435,9 @@ def command_build(args):
         launch[platform] = program
 
     referenced = {chunk["sha256"] for entry in files for chunk in _entry_chunks(entry)}
-    removed = 0 if args.keep_unreferenced else _remove_unreferenced(publish, referenced)
+    # The binaries of a launcher that sign-launcher added stay as well.
+    removed = 0 if args.keep_unreferenced else _remove_unreferenced(
+        publish, referenced | _launcher_chunks(publish))
 
     manifest = {"format": MANIFEST_FORMAT, "files": files}
     if launch:
@@ -397,6 +457,68 @@ def command_build(args):
           f"{len(referenced)} chunks of at most {args.chunk_size} bytes"
           + (f", {removed} unreferenced chunks removed" if removed else "")
           + f", signed with public key {ed25519_public_key(secret).hex()}")
+
+
+def command_sign_launcher(args):
+    publish = Path(args.publish_dir)
+    # Launchers compare the three numbers, so there is one spelling of each.
+    if not re.fullmatch(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}", args.version):
+        sys.exit(f"manifest.py: {args.version} is not a version like 0.5.0")
+    secret = _read_secret(args.key)
+
+    # All of them are read and checked before anything is written.
+    binaries = {}
+    for platform, name in LAUNCHER_BINARIES.items():
+        path = Path(args.binaries) / name
+        if not path.is_file():
+            sys.exit(f"manifest.py: {path} is missing")
+        binaries[platform] = path.read_bytes()
+        _check_launcher_binary(path, binaries[platform], platform, args.version)
+
+    (publish / CHUNK_DIRECTORY).mkdir(parents=True, exist_ok=True)
+    files = {platform: _write_chunk(publish, data) for platform, data in binaries.items()}
+    document = {"launcher_format": LAUNCHER_FORMAT, "version": args.version, "files": files}
+    # Formatted like the manifest: the same launcher gives the same bytes.
+    data = (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
+    (publish / LAUNCHER_FILE).write_bytes(data)
+    (publish / f"{LAUNCHER_FILE}.sig").write_text(ed25519_sign(secret, data).hex() + "\n")
+    print(f"{publish / LAUNCHER_FILE}: launcher {args.version}, signed with public key "
+          f"{ed25519_public_key(secret).hex()}")
+
+
+def _verify_launcher(publish, public_key):
+    """Checks a launcher.json in `publish`, its signature and its binaries.
+
+    Returns the launcher's version, or None if the directory has no launcher.
+    """
+    path = publish / LAUNCHER_FILE
+    signature_path = publish / f"{LAUNCHER_FILE}.sig"
+    if not path.exists() and not signature_path.exists():
+        return None
+    for needed in (path, signature_path):
+        if not needed.is_file():
+            sys.exit(f"manifest.py: {needed} is missing")
+    data = path.read_bytes()
+    try:
+        signature = bytes.fromhex(signature_path.read_text().strip())
+    except ValueError:
+        signature = b""
+    if not ed25519_verify(public_key, data, signature):
+        sys.exit(f"manifest.py: signature of {LAUNCHER_FILE} INVALID for this public key")
+    document = json.loads(data)
+    if document.get("launcher_format") != LAUNCHER_FORMAT:
+        sys.exit(f"manifest.py: {LAUNCHER_FILE} has format {document.get('launcher_format')}, "
+                 f"not {LAUNCHER_FORMAT}")
+    for platform in LAUNCHER_BINARIES:
+        entry = document["files"].get(platform)
+        if entry is None:
+            sys.exit(f"manifest.py: {LAUNCHER_FILE} has no launcher for {platform}")
+        chunk = publish / chunk_relative_path(entry["sha256"])
+        if not chunk.is_file():
+            sys.exit(f"manifest.py: missing: {chunk}, the launcher for {platform}")
+        if chunk.stat().st_size != entry["size"] or _sha256(chunk) != entry["sha256"]:
+            sys.exit(f"manifest.py: corrupt: {chunk}, the launcher for {platform}")
+    return document["version"]
 
 
 def command_verify(args):
@@ -438,7 +560,9 @@ def command_verify(args):
         problems += broken
     if problems:
         sys.exit(f"manifest.py: {problems} files do not match the manifest")
-    print("signature valid, all files match")
+    launcher = _verify_launcher(publish, bytes.fromhex(args.public_key))
+    print("signature valid, all files match"
+          + (f", with launcher {launcher}" if launcher else ""))
 
 
 def main():
@@ -466,6 +590,17 @@ def main():
     build.add_argument("--launch-linux", metavar="PATH",
                        help="program (below game_dir) the Linux launcher starts")
     build.set_defaults(func=command_build)
+
+    launcher = subparsers.add_parser(
+        "sign-launcher", help="add the launcher's binaries and a signed launcher.json")
+    launcher.add_argument("publish_dir", help="where launcher.json, launcher.json.sig and the "
+                                              "binaries, below chunks/, are written")
+    launcher.add_argument("--binaries", required=True, metavar="DIR",
+                          help="directory with the four files of `./dev.py dist`")
+    launcher.add_argument("--version", required=True,
+                          help="the binaries' version, which they are checked for")
+    launcher.add_argument("--key", required=True, help="private key file from `keygen`")
+    launcher.set_defaults(func=command_sign_launcher)
 
     verify = subparsers.add_parser("verify", help="check signature and files of a publish dir")
     verify.add_argument("publish_dir")
