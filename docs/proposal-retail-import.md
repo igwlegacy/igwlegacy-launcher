@@ -20,17 +20,17 @@ Status: proposed. Only the check of an installation exists
 
 ## Which files
 
-The 27 `.pk3` files of `assets/igw-steam-31700-11348.sha256`, 482 MB. Six of
-them are in both `base/` and the server's `base/`, so there are 21 different
-ones with 422 MB. The largest, `sound.pk3`, has 99 MB.
+The 20 `.pk3` files in `base/` that `assets/igw-steam-31700-11348.sha256` lists,
+417 MB. The largest, `sound.pk3`, has 99 MB. Our dedicated server uses the same
+ones. The list also has 7 below `dedicated server/`, which nothing of ours reads:
+copies of six, and `resources02.pk3`.
 
-A release takes 17 more files from retail today. None of them has to come from
+A release takes 16 more files from retail today. None of them has to come from
 the player:
 
 | files | what happens to them |
 | --- | --- |
 | 15 loose `.dds` below `base/textures/` | dropped. They are compressed copies of `.tga` files in `zpatch114media.pk3`, and our renderer ignores them |
-| `server/base/maprotation.txt` | igwlegacy ships one of its own, a list of the 8 maps |
 | `base/bans.txt` | dropped. Retail's is empty, and the game writes the host's bans into it (see [Files the player changed](#files-the-player-changed)) |
 
 ## The manifest
@@ -49,16 +49,16 @@ A file of retail's gets one more key, and no list of chunks:
 
 - `tools/manifest.py build` gets the option `--retail-checksums FILE`. It marks
   every file with the content of a `.pk3` file in that list and writes no chunk
-  for it. As it goes by the content, it doesn't matter that Steam's
-  `dedicated server/` is our `server/`, and none of these files is published by
-  accident under another name.
-- `build` fails if a checksum of the list matches none of the files. Otherwise a
-  file that differs from the Steam version's would be published like one of
-  ours.
+  for it. As it goes by the content, none of these files is published by accident
+  under another name.
+- `build` fails if a checksum of the list's `base/` matches none of the files.
+  Otherwise a file that differs from the Steam version's would be published like
+  one of ours. The entries below `dedicated server/` don't count there, as a
+  release doesn't have `resources02.pk3`.
 - `build` also splits retail's files, without writing the pieces, and fails if
   one of them is in `chunks/` in the end, such as from an earlier build. Nothing
   else would notice: the manifest doesn't name the pieces, and the 8 files that
-  are larger than a chunk make up 377 of the 422 MB.
+  are larger than a chunk make up 377 of the 417 MB.
 - `verify` accepts that the content of these files isn't there. It fails if a
   chunk has the checksum of one of them, or if `chunks/` holds one that the
   manifest doesn't name. For a directory made with `--keep-unreferenced`, it
@@ -173,8 +173,7 @@ isn't found.
 
 1. Fetch the manifest and check the local files, as today.
 2. **New:** if retail's files are missing or wrong, link or copy those whose
-   content the game has elsewhere, such as one of the six that are in both
-   `base/` and `server/base/`. Only if some are still missing, import them. This
+   content the game has elsewhere. Only if some are still missing, import them. This
    comes before the download, so that a player without a source learns it at
    once.
 3. Download the rest, about 45 MB for a new installation.
@@ -183,8 +182,7 @@ isn't found.
 Each file is unpacked or copied to a temporary name and only renamed into place
 once its size and SHA-256 are right. One that is linked is checked before
 instead (see [Directories](#directories)). So a cancelled import leaves no
-broken file, and the next one goes on with those that are still missing. The six
-files that are needed twice are imported once.
+broken file, and the next one goes on with those that are still missing.
 
 If files are still missing afterwards, the sync fails. The log names each of
 them, and whether it wasn't found or only with another content. The game isn't
@@ -251,8 +249,7 @@ release without the files.
 - `tools/deploy.py` passes `--retail-checksums` with
   `docs/checksums/igw-steam-31700-11348.sha256`. It still needs `retail/`, but
   only to list the files.
-- `tools/dist.py` leaves out the loose textures and `bans.txt`, and takes
-  `maprotation.txt` from `assets/server/base/`, where it has to be added.
+- `tools/dist.py` leaves out the loose textures and `bans.txt`.
 - `docs/proposal-versions.md` counts on retail's files being published and needs
   an update:
   - A release no longer has 468 MB but about 45 MB.
@@ -309,8 +306,8 @@ their own:
   and after a wrong file that is tried before the right one
 - a source that has links to directories in a circle, on Windows junctions, and
   one whose files are symbolic links
-- one of the six files that are needed twice is missing: it comes from the
-  other, and nothing is asked
+- one of retail's files is missing, but the game has its content under another
+  name: it comes from there, and nothing is asked
 - an installation from before the switch: nothing is asked, downloaded or
   deleted
 - no source, one that is gone, one with a file missing and one with a changed
